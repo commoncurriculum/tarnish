@@ -1,0 +1,4 @@
+/_build
+/deps
+/harness/node_modules
+/harness/v4-src
