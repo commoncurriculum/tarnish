@@ -1,0 +1,774 @@
+{
+ "combined": {
+  "nodes": [
+   [
+    "paragraph",
+    {
+     "content": "inline*",
+     "group": "block"
+    }
+   ],
+   [
+    "flatListItemOrdered",
+    {
+     "content": "inline*",
+     "group": "block",
+     "attrs": {
+      "indent": {
+       "hasDefault": true
+      },
+      "counter": {
+       "default": 1
+      }
+     }
+    }
+   ],
+   [
+    "flatListItemTask",
+    {
+     "content": "inline*",
+     "group": "block",
+     "attrs": {
+      "indent": {
+       "hasDefault": true
+      },
+      "checked": {
+       "default": false
+      }
+     }
+    }
+   ],
+   [
+    "flatListItemUnordered",
+    {
+     "content": "inline*",
+     "group": "block",
+     "attrs": {
+      "indent": {
+       "hasDefault": true
+      }
+     }
+    }
+   ],
+   [
+    "lessonTitle",
+    {
+     "content": "text*",
+     "marks": "",
+     "attrs": {
+      "blindSetVersion": {
+       "default": null
+      }
+     }
+    }
+   ],
+   [
+    "cardTitle",
+    {
+     "content": "text*",
+     "marks": "",
+     "attrs": {
+      "color": {
+       "default": "yellow"
+      }
+     }
+    }
+   ],
+   [
+    "externalTrailingBreak",
+    {
+     "group": "inline",
+     "inline": true
+    }
+   ],
+   [
+    "doc",
+    {
+     "content": "lessonTitle card*"
+    }
+   ],
+   [
+    "text",
+    {
+     "group": "inline"
+    }
+   ],
+   [
+    "heading",
+    {
+     "content": "inline*",
+     "group": "block",
+     "attrs": {
+      "level": {
+       "default": 1
+      }
+     }
+    }
+   ],
+   [
+    "linkBlock",
+    {
+     "group": "block widget",
+     "atom": true,
+     "attrs": {
+      "url": {},
+      "attachmentId": {
+       "default": null
+      },
+      "title": {
+       "default": null
+      },
+      "type": {
+       "default": "link"
+      },
+      "mimetype": {
+       "default": null
+      },
+      "size": {
+       "default": null
+      },
+      "isWriteable": {
+       "default": false
+      },
+      "icon": {
+       "default": null
+      },
+      "source": {
+       "default": "link"
+      },
+      "renderAs": {
+       "default": "block"
+      },
+      "previewTitle": {
+       "default": null
+      },
+      "previewDescription": {
+       "default": null
+      },
+      "previewImageUrl": {
+       "default": null
+      },
+      "previewFaviconUrl": {
+       "default": null
+      }
+     }
+    }
+   ],
+   [
+    "image",
+    {
+     "group": "block widget",
+     "inline": false,
+     "attrs": {
+      "src": {
+       "default": null
+      },
+      "alt": {
+       "default": null
+      },
+      "title": {
+       "default": null
+      },
+      "width": {
+       "default": null
+      },
+      "uploadId": {
+       "default": null
+      }
+     }
+    }
+   ],
+   [
+    "hardBreak",
+    {
+     "group": "inline",
+     "inline": true
+    }
+   ],
+   [
+    "linkInline",
+    {
+     "group": "inline",
+     "inline": true,
+     "atom": true,
+     "attrs": {
+      "url": {},
+      "attachmentId": {
+       "default": null
+      },
+      "title": {
+       "default": null
+      },
+      "type": {
+       "default": "link"
+      },
+      "mimetype": {
+       "default": null
+      },
+      "size": {
+       "default": null
+      },
+      "isWriteable": {
+       "default": false
+      },
+      "icon": {
+       "default": null
+      },
+      "source": {
+       "default": "link"
+      },
+      "renderAs": {
+       "default": "hyperlink"
+      },
+      "previewTitle": {
+       "default": null
+      },
+      "previewDescription": {
+       "default": null
+      },
+      "previewImageUrl": {
+       "default": null
+      },
+      "previewFaviconUrl": {
+       "default": null
+      }
+     }
+    }
+   ],
+   [
+    "titledCard",
+    {
+     "content": "cardTitle block+",
+     "group": "card addTarget",
+     "attrs": {
+      "id": {},
+      "parentCardId": {
+       "default": null
+      },
+      "commentIds": {
+       "default": []
+      },
+      "isPublic": {
+       "default": false
+      }
+     }
+    }
+   ],
+   [
+    "untitledCard",
+    {
+     "content": "block+",
+     "group": "card addTarget",
+     "attrs": {
+      "id": {},
+      "parentCardId": {
+       "default": null
+      },
+      "commentIds": {
+       "default": []
+      },
+      "isPublic": {
+       "default": false
+      }
+     }
+    }
+   ],
+   [
+    "cardGoogleClassroom",
+    {
+     "group": "card addTarget widget",
+     "atom": true,
+     "attrs": {
+      "id": {},
+      "parentCardId": {
+       "default": null
+      },
+      "commentIds": {
+       "default": []
+      },
+      "color": {
+       "default": "yellow"
+      },
+      "isPublic": {
+       "default": false
+      },
+      "postType": {
+       "default": "ASSIGNMENT"
+      },
+      "title": {
+       "default": ""
+      },
+      "value": {
+       "default": ""
+      },
+      "maxPoints": {
+       "default": null
+      },
+      "classSettings": {
+       "default": []
+      },
+      "attachmentSettings": {
+       "default": {}
+      },
+      "extraPostProperties": {
+       "default": {}
+      },
+      "enabledGoogleClassIds": {
+       "default": []
+      },
+      "attachments": {
+       "default": []
+      },
+      "revision": {
+       "default": 0
+      }
+     }
+    }
+   ],
+   [
+    "standard",
+    {
+     "group": "block widget",
+     "attrs": {
+      "standard": {},
+      "emphasisLevel": {
+       "default": null
+      }
+     }
+    }
+   ]
+  ],
+  "marks": [
+   [
+    "textStyle",
+    {
+     "attrs": {
+      "color": {
+       "default": null
+      }
+     }
+    }
+   ],
+   [
+    "bold",
+    {}
+   ],
+   [
+    "italic",
+    {}
+   ],
+   [
+    "underline",
+    {
+     "attrs": {
+      "color": {
+       "default": null
+      }
+     }
+    }
+   ],
+   [
+    "strike",
+    {}
+   ],
+   [
+    "subscript",
+    {}
+   ],
+   [
+    "superscript",
+    {}
+   ],
+   [
+    "highlight",
+    {
+     "attrs": {
+      "color": {
+       "default": "rgb(251, 251, 182)"
+      }
+     }
+    }
+   ]
+  ]
+ },
+ "untitled": {
+  "nodes": [
+   [
+    "paragraph",
+    {
+     "content": "inline*",
+     "group": "block"
+    }
+   ],
+   [
+    "flatListItemOrdered",
+    {
+     "content": "inline*",
+     "group": "block",
+     "attrs": {
+      "indent": {
+       "hasDefault": true
+      },
+      "counter": {
+       "default": 1
+      }
+     }
+    }
+   ],
+   [
+    "flatListItemTask",
+    {
+     "content": "inline*",
+     "group": "block",
+     "attrs": {
+      "indent": {
+       "hasDefault": true
+      },
+      "checked": {
+       "default": false
+      }
+     }
+    }
+   ],
+   [
+    "flatListItemUnordered",
+    {
+     "content": "inline*",
+     "group": "block",
+     "attrs": {
+      "indent": {
+       "hasDefault": true
+      }
+     }
+    }
+   ],
+   [
+    "cardTitle",
+    {
+     "content": "text*",
+     "marks": "",
+     "attrs": {
+      "color": {
+       "default": "yellow"
+      }
+     }
+    }
+   ],
+   [
+    "externalTrailingBreak",
+    {
+     "group": "inline",
+     "inline": true
+    }
+   ],
+   [
+    "doc",
+    {
+     "content": "card*"
+    }
+   ],
+   [
+    "text",
+    {
+     "group": "inline"
+    }
+   ],
+   [
+    "heading",
+    {
+     "content": "inline*",
+     "group": "block",
+     "attrs": {
+      "level": {
+       "default": 1
+      }
+     }
+    }
+   ],
+   [
+    "linkBlock",
+    {
+     "group": "block widget",
+     "atom": true,
+     "attrs": {
+      "url": {},
+      "attachmentId": {
+       "default": null
+      },
+      "title": {
+       "default": null
+      },
+      "type": {
+       "default": "link"
+      },
+      "mimetype": {
+       "default": null
+      },
+      "size": {
+       "default": null
+      },
+      "isWriteable": {
+       "default": false
+      },
+      "icon": {
+       "default": null
+      },
+      "source": {
+       "default": "link"
+      },
+      "renderAs": {
+       "default": "block"
+      },
+      "previewTitle": {
+       "default": null
+      },
+      "previewDescription": {
+       "default": null
+      },
+      "previewImageUrl": {
+       "default": null
+      },
+      "previewFaviconUrl": {
+       "default": null
+      }
+     }
+    }
+   ],
+   [
+    "image",
+    {
+     "group": "block widget",
+     "inline": false,
+     "attrs": {
+      "src": {
+       "default": null
+      },
+      "alt": {
+       "default": null
+      },
+      "title": {
+       "default": null
+      },
+      "width": {
+       "default": null
+      },
+      "uploadId": {
+       "default": null
+      }
+     }
+    }
+   ],
+   [
+    "hardBreak",
+    {
+     "group": "inline",
+     "inline": true
+    }
+   ],
+   [
+    "linkInline",
+    {
+     "group": "inline",
+     "inline": true,
+     "atom": true,
+     "attrs": {
+      "url": {},
+      "attachmentId": {
+       "default": null
+      },
+      "title": {
+       "default": null
+      },
+      "type": {
+       "default": "link"
+      },
+      "mimetype": {
+       "default": null
+      },
+      "size": {
+       "default": null
+      },
+      "isWriteable": {
+       "default": false
+      },
+      "icon": {
+       "default": null
+      },
+      "source": {
+       "default": "link"
+      },
+      "renderAs": {
+       "default": "hyperlink"
+      },
+      "previewTitle": {
+       "default": null
+      },
+      "previewDescription": {
+       "default": null
+      },
+      "previewImageUrl": {
+       "default": null
+      },
+      "previewFaviconUrl": {
+       "default": null
+      }
+     }
+    }
+   ],
+   [
+    "titledCard",
+    {
+     "content": "cardTitle block+",
+     "group": "card addTarget",
+     "attrs": {
+      "id": {},
+      "parentCardId": {
+       "default": null
+      },
+      "commentIds": {
+       "default": []
+      },
+      "isPublic": {
+       "default": false
+      }
+     }
+    }
+   ],
+   [
+    "untitledCard",
+    {
+     "content": "block+",
+     "group": "card addTarget",
+     "attrs": {
+      "id": {},
+      "parentCardId": {
+       "default": null
+      },
+      "commentIds": {
+       "default": []
+      },
+      "isPublic": {
+       "default": false
+      }
+     }
+    }
+   ],
+   [
+    "cardGoogleClassroom",
+    {
+     "group": "card addTarget widget",
+     "atom": true,
+     "attrs": {
+      "id": {},
+      "parentCardId": {
+       "default": null
+      },
+      "commentIds": {
+       "default": []
+      },
+      "color": {
+       "default": "yellow"
+      },
+      "isPublic": {
+       "default": false
+      },
+      "postType": {
+       "default": "ASSIGNMENT"
+      },
+      "title": {
+       "default": ""
+      },
+      "value": {
+       "default": ""
+      },
+      "maxPoints": {
+       "default": null
+      },
+      "classSettings": {
+       "default": []
+      },
+      "attachmentSettings": {
+       "default": {}
+      },
+      "extraPostProperties": {
+       "default": {}
+      },
+      "enabledGoogleClassIds": {
+       "default": []
+      },
+      "attachments": {
+       "default": []
+      },
+      "revision": {
+       "default": 0
+      }
+     }
+    }
+   ],
+   [
+    "standard",
+    {
+     "group": "block widget",
+     "attrs": {
+      "standard": {},
+      "emphasisLevel": {
+       "default": null
+      }
+     }
+    }
+   ]
+  ],
+  "marks": [
+   [
+    "textStyle",
+    {
+     "attrs": {
+      "color": {
+       "default": null
+      }
+     }
+    }
+   ],
+   [
+    "bold",
+    {}
+   ],
+   [
+    "italic",
+    {}
+   ],
+   [
+    "underline",
+    {
+     "attrs": {
+      "color": {
+       "default": null
+      }
+     }
+    }
+   ],
+   [
+    "strike",
+    {}
+   ],
+   [
+    "subscript",
+    {}
+   ],
+   [
+    "superscript",
+    {}
+   ],
+   [
+    "highlight",
+    {
+     "attrs": {
+      "color": {
+       "default": "rgb(251, 251, 182)"
+      }
+     }
+    }
+   ]
+  ]
+ }
+}
