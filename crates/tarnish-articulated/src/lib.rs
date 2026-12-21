@@ -7,6 +7,7 @@ pub mod edit;
 pub mod id_list;
 pub mod replay;
 pub mod xml;
+pub mod xml_parse;
 
 pub use edit::{EditResult, generate_updates, updates_from_edit};
 pub use id_list::{Bias, Bind, ElementId, ElementIdGenerator, IdList};

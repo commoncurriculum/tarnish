@@ -213,4 +213,188 @@ defmodule Tarnish.RuntimeTest do
     assert {:ok, %{"refused" => _}} =
              Tarnish.Articulated.updates_from_edit(schema, doc, state, bad_edit, "test0")
   end
+
+  test "Tarnish.Articulated supports all seven Xml.edit ops end-to-end" do
+    spec = %{
+      "schema" => %{
+        "nodes" => %{
+          "doc" => %{"content" => "section+"},
+          "section" => %{
+            "content" => "block+",
+            "attrs" => %{"title" => %{"default" => ""}}
+          },
+          "paragraph" => %{"group" => "block", "content" => "inline*"},
+          "heading" => %{
+            "group" => "block",
+            "content" => "inline*",
+            "attrs" => %{"level" => %{"default" => 1}}
+          },
+          "text" => %{"group" => "inline"}
+        },
+        "marks" => %{
+          "strong" => %{},
+          "em" => %{}
+        }
+      },
+      "toDOM" => %{
+        "nodes" => %{
+          "section" => ["section", %{"data-title" => %{"$attr" => "title"}}, 0],
+          "paragraph" => ["p", 0],
+          "heading" => ["h${level}", 0]
+        },
+        "marks" => %{
+          "strong" => ["strong", 0],
+          "em" => ["em", 0]
+        }
+      },
+      "parseDOM" => %{"nodes" => %{}, "marks" => %{}}
+    }
+
+    engine = Tarnish.Html.compile!(spec)
+    schema = Tarnish.Html.schema(engine)
+
+    doc = %{
+      "type" => "doc",
+      "content" => [
+        %{
+          "type" => "section",
+          "attrs" => %{"title" => "A"},
+          "content" => [
+            %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "Hello world"}]},
+            %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "Second line"}]}
+          ]
+        }
+      ]
+    }
+
+    state =
+      Jason.encode!(%{
+        bunchIds: ["base.0"],
+        signedCounts: [28],
+        startCounterDeltas: [],
+        startCounterValues: []
+      })
+
+    step = fn {d, s}, edit, prefix ->
+      assert {:ok, %{"updates" => updates}} =
+               Tarnish.Articulated.updates_from_edit(schema, d, s, edit, prefix)
+
+      assert {:ok, %{"proseMirror" => %{"json" => d2, "articulatedState" => s2}, "html" => html}} =
+               Tarnish.Articulated.apply_updates_with_html(engine, d, s, updates)
+
+      assert {:ok, xml} = Tarnish.Articulated.to_xml(schema, d2, s2)
+      {{d2, s2}, xml, html}
+    end
+
+    # 1. replace with inline XML mark
+    {acc, xml, html} =
+      step.(
+        {doc, state},
+        %{
+          "op" => "replace",
+          "in" => "base.0:1",
+          "find" => "world",
+          "content" => "<strong>Rust</strong>"
+        },
+        "e1"
+      )
+
+    assert xml =~ "Hello <strong>Rust</strong>"
+    assert html =~ "<p>Hello <strong>Rust</strong></p>"
+
+    # 2. mark add
+    {acc, xml, _} =
+      step.(
+        acc,
+        %{
+          "op" => "mark",
+          "in" => "base.0:1",
+          "find" => "Hello",
+          "action" => "add",
+          "mark" => "em"
+        },
+        "e2"
+      )
+
+    assert xml =~ "<em>Hello</em>"
+
+    # 3. set (retype paragraph -> heading level 2)
+    {acc, xml, html} =
+      step.(
+        acc,
+        %{
+          "op" => "set",
+          "ids" => ["base.0:1"],
+          "type" => "heading",
+          "attrs" => [%{"name" => "level", "value" => "2"}]
+        },
+        "e3"
+      )
+
+    assert xml =~ ~s(<heading )
+    assert html =~ "<h2>"
+
+    # 4. insert after
+    {acc, xml, _} =
+      step.(
+        acc,
+        %{
+          "op" => "insert",
+          "at" => "after",
+          "id" => "base.0:14",
+          "content" => "<paragraph>Third line</paragraph>"
+        },
+        "e4"
+      )
+
+    assert xml =~ "Third line"
+
+    [_, third_id] = Regex.run(~r/<paragraph id="([^"]+)">Third line/, xml)
+
+    # 5. join
+    {acc, xml, _} =
+      step.(
+        acc,
+        %{
+          "op" => "join",
+          "first" => "base.0:14",
+          "second" => third_id,
+          "separator" => " / "
+        },
+        "e5"
+      )
+
+    assert xml =~ "Second line / Third line"
+
+    # 6. split
+    {acc, xml, _} =
+      step.(
+        acc,
+        %{
+          "op" => "split",
+          "before" => "base.0:14",
+          "into" => ~s(<section title="B"></section>)
+        },
+        "e6"
+      )
+
+    assert xml =~ ~s(title="B")
+
+    # 7. delete + rewrite
+    {acc, xml, _} = step.(acc, %{"op" => "delete", "ids" => ["base.0:0"]}, "e7")
+    refute xml =~ ~s(title="A")
+
+    {_acc, xml, html} =
+      step.(
+        acc,
+        %{
+          "op" => "rewrite",
+          "content" => ~s(<section title="Final"><paragraph>Done</paragraph></section>)
+        },
+        "e8"
+      )
+
+    assert xml =~ ~s(title="Final")
+    assert html == ~s(<section data-title="Final"><p>Done</p></section>)
+  end
 end
