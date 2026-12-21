@@ -46,7 +46,7 @@ impl DynamicHtml {
             .ok_or_else(|| Error::Range("DynamicHtml spec requires a \"schema\" field".into()))?;
         let schema = api::schema(schema_val)?;
 
-        let serializer = compile_serializer(obj.get("toDOM"))?;
+        let serializer = compile_serializer(&schema, obj.get("toDOM"))?;
         let parser = compile_parser(&schema, obj.get("parseDOM"))?;
 
         Ok(DynamicHtml {
@@ -406,13 +406,21 @@ fn compile_attr_template(name: &str, value: &Value) -> Result<AttrTemplate> {
     })
 }
 
-fn compile_serializer(to_dom_val: Option<&Value>) -> Result<DomSerializer<HtmlNode>> {
+fn compile_serializer(
+    schema: &Schema,
+    to_dom_val: Option<&Value>,
+) -> Result<DomSerializer<HtmlNode>> {
     let mut nodes: HashMap<String, NodeToDom<HtmlNode>> = HashMap::new();
     let mut marks: HashMap<String, MarkToDom<HtmlNode>> = HashMap::new();
 
     if let Some(obj) = to_dom_val.and_then(Value::as_object) {
         if let Some(node_map) = obj.get("nodes").and_then(Value::as_object) {
             for (name, spec) in node_map {
+                if schema.node_type(name.as_str()).is_none() {
+                    return Err(Error::Range(format!(
+                        "toDOM references unknown node type \"{name}\""
+                    )));
+                }
                 let tmpl = Arc::new(SpecTemplate::compile(spec)?);
                 let hook: NodeToDom<HtmlNode> = Arc::new(move |node: &Node<'_>| {
                     let attrs = node.attrs();
@@ -423,6 +431,11 @@ fn compile_serializer(to_dom_val: Option<&Value>) -> Result<DomSerializer<HtmlNo
         }
         if let Some(mark_map) = obj.get("marks").and_then(Value::as_object) {
             for (name, spec) in mark_map {
+                if schema.mark_type(name.as_str()).is_none() {
+                    return Err(Error::Range(format!(
+                        "toDOM references unknown mark type \"{name}\""
+                    )));
+                }
                 let tmpl = Arc::new(SpecTemplate::compile(spec)?);
                 let hook: MarkToDom<HtmlNode> = Arc::new(move |mark: &Mark<'_>, _inline: bool| {
                     let attrs = mark.attrs();
