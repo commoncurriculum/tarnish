@@ -1894,6 +1894,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tarnish-articulated"
+version = "0.1.0"
+dependencies = [
+ "tarnish",
+]
+
+[[package]]
 name = "tarnish-c"
 version = "0.1.0"
 dependencies = [
@@ -1990,6 +1997,7 @@ dependencies = [
  "rayon",
  "rustler",
  "tarnish",
+ "tarnish-articulated",
  "tarnish-html",
  "tarnish-jsc",
 ]

@@ -26,6 +26,7 @@ mimalloc = { version = "0.1", default-features = false, optional = true }
 rayon = "1"
 rustler = { version = "0.38", features = ["big_integer"] }
 tarnish = { path = "../tarnish" }
+tarnish-articulated = { path = "../tarnish-articulated" }
 tarnish-html = { path = "../tarnish-html" }
 tarnish-jsc = { path = "../tarnish-jsc", optional = true }
 

@@ -1,0 +1,12 @@
+[package]
+name = "tarnish-articulated"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Schema-agnostic articulated IdList and XML serialization for ProseMirror documents on tarnish."
+
+[dependencies]
+tarnish = { path = "../tarnish" }

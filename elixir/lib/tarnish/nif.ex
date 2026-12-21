@@ -138,6 +138,18 @@ defmodule Tarnish.NIF do
       @doc false
       def runtime_call_dirty(_runtime, _operation, _input, _options),
         do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_to_xml(_schema, _doc, _state, _managed_attrs),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_to_xml_dirty(_schema, _doc, _state, _managed_attrs),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_to_xml_batch(_schema, _items, _managed_attrs),
+        do: :erlang.nif_error(:nif_not_loaded)
     end
   end
 end
