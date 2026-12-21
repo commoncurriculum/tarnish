@@ -3,10 +3,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tarnish::transform::{Mappable, Step, StepResult, Transform};
+use tarnish::transform::{Mappable, Step, Transform};
 use tarnish::{Error, Fragment, Node, Result, Schema, Slice, json};
 
-use crate::edit::replace_inline;
+use crate::edit::{apply_checked, replace_inline, set_changed_attrs};
 use crate::find::locate_block;
 use crate::id_list::IdList;
 use crate::xml_parse::{
@@ -69,28 +69,24 @@ pub(crate) fn run_rewrite<'a>(
         let rw = parse_rewrite_node(schema, elem)?;
         let id = rw.id().to_owned();
         if !seen_ids.insert(id.clone()) {
-            return Err(Error::Other(
-                format!("{id} written twice in the same rewrite").into(),
-            ));
+            return Err(Error::Other(format!(
+                "{id} written twice in the same rewrite"
+            )));
         }
         let located = locate_block(doc, id_list, &id)?;
         targets.push((rw, located));
     }
 
     for i in 0..targets.len() {
-        let (node_a, pos_a) = &targets[i].1;
+        let (_, pos_a) = &targets[i].1;
         for (j, (_, (node_b, pos_b))) in targets.iter().enumerate() {
             if i != j && *pos_a > *pos_b && *pos_a < *pos_b + node_b.node_size() {
-                return Err(Error::Other(
-                    format!(
-                        "{} is inside another node in the same rewrite",
-                        targets[i].0.id()
-                    )
-                    .into(),
-                ));
+                return Err(Error::Other(format!(
+                    "{} is inside another node in the same rewrite",
+                    targets[i].0.id()
+                )));
             }
         }
-        let _ = node_a;
     }
 
     for (rw, (node, pos)) in targets {
@@ -123,17 +119,15 @@ fn parse_rewrite_node(schema: &Schema, xml_node: &XmlNode) -> Result<RewriteNode
         .find(|(k, _)| k == "id")
         .map(|(_, v)| v.clone())
         .ok_or_else(|| {
-            Error::Other(
-                format!("rewrite holds nodes written with their ids, but <{tag}> has none").into(),
-            )
+            Error::Other(format!(
+                "rewrite holds nodes written with their ids, but <{tag}> has none"
+            ))
         })?;
     let nt = schema
         .node_type(tag)
-        .ok_or_else(|| Error::Other(format!("unknown block type <{tag}>").into()))?;
+        .ok_or_else(|| Error::Other(format!("unknown block type <{tag}>")))?;
     if nt.is_inline() {
-        return Err(Error::Other(
-            format!("<{tag}> is inline, not a block").into(),
-        ));
+        return Err(Error::Other(format!("<{tag}> is inline, not a block")));
     }
     let attr_map = build_attrs_map(&nt.spec().attrs, attrs, true)?;
 
@@ -157,9 +151,10 @@ fn parse_rewrite_node(schema: &Schema, xml_node: &XmlNode) -> Result<RewriteNode
         match child {
             XmlNode::Text(t) if t.trim().is_empty() => {}
             XmlNode::Text(t) => {
-                return Err(Error::Other(
-                    format!("unexpected text {:?} inside container <{tag}>", t.trim()).into(),
-                ));
+                return Err(Error::Other(format!(
+                    "unexpected text {:?} inside container <{tag}>",
+                    t.trim()
+                )));
             }
             XmlNode::Element { attrs: c_attrs, .. } => {
                 if c_attrs.iter().any(|(k, _)| k == "id") {
@@ -219,30 +214,6 @@ fn rewrite_node<'a>(
     }
 }
 
-fn set_changed_attrs<'a>(
-    tr: &mut Transform<'a>,
-    node: &Node<'a>,
-    pos: usize,
-    attrs: json::Map,
-) -> Result<()> {
-    let mapped = tr.mapping().map(pos, 1);
-    for (k, v) in attrs {
-        let current = node.attrs().get(k.as_str()).map(|val| val.to_value());
-        if current.as_ref() != Some(&v) {
-            apply_checked(
-                tr,
-                Step::Attr {
-                    pos: mapped,
-                    attr: k.into(),
-                    value: Some(v),
-                },
-                "set attribute",
-            )?;
-        }
-    }
-    Ok(())
-}
-
 fn rewrite_children<'a>(
     doc: &Node<'a>,
     id_list: &IdList,
@@ -273,20 +244,17 @@ fn rewrite_children<'a>(
                 let child_id = rw.id().to_owned();
                 let (_, existing_pos) = locate_block(doc, id_list, &child_id)?;
                 let Some(existing_node) = child_at.get(&existing_pos).cloned() else {
-                    return Err(Error::Other(
-                        format!("{child_id} is not a child of {id}; rewrite can't move nodes")
-                            .into(),
-                    ));
+                    return Err(Error::Other(format!(
+                        "{child_id} is not a child of {id}; rewrite can't move nodes"
+                    )));
                 };
                 if !kept_positions.insert(existing_pos) {
-                    return Err(Error::Other(
-                        format!("{child_id} is written twice in {id}").into(),
-                    ));
+                    return Err(Error::Other(format!("{child_id} is written twice in {id}")));
                 }
                 if existing_pos < cursor {
-                    return Err(Error::Other(
-                        format!("{child_id} is out of order; rewrite can't move nodes").into(),
-                    ));
+                    return Err(Error::Other(format!(
+                        "{child_id} is out of order; rewrite can't move nodes"
+                    )));
                 }
                 gaps.push(Gap {
                     from: cursor,
@@ -368,11 +336,4 @@ fn apply_gap<'a>(tr: &mut Transform<'a>, gap: Gap<'a>) -> Result<()> {
         },
         "rewrite children",
     )
-}
-
-fn apply_checked<'a>(tr: &mut Transform<'a>, step: Step<'a>, what: &str) -> Result<()> {
-    match tr.maybe_step(step)? {
-        StepResult::Ok(_) => Ok(()),
-        StepResult::Failed(reason) => Err(Error::Other(format!("cannot {what}: {reason}").into())),
-    }
 }

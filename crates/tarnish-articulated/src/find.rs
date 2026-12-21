@@ -20,24 +20,19 @@ pub fn locate_block<'a>(
 ) -> Result<(Node<'a>, usize)> {
     let el_id = ElementId::parse(raw_id)?;
     let pos = id_list.index_of(&el_id, Bias::None).ok_or_else(|| {
-        Error::Other(
-            format!(
-                "{raw_id} is not in the document; it may have been deleted, so read the document again"
-            )
-            .into(),
-        )
+        Error::Other(format!(
+            "{raw_id} is not in the document; it may have been deleted, so read the document again"
+        ))
     })? as usize;
     let node = doc.node_at(pos)?.ok_or_else(|| {
-        Error::Other(
-            format!("{raw_id} is not a block id; copy ids from the id attributes in the document")
-                .into(),
-        )
+        Error::Other(format!(
+            "{raw_id} is not a block id; copy ids from the id attributes in the document"
+        ))
     })?;
     if node.node_type().is_inline() {
-        return Err(Error::Other(
-            format!("{raw_id} is not a block id; copy ids from the id attributes in the document")
-                .into(),
-        ));
+        return Err(Error::Other(format!(
+            "{raw_id} is not a block id; copy ids from the id attributes in the document"
+        )));
     }
     Ok((node, pos))
 }
@@ -72,13 +67,10 @@ fn walk_block_ids(
 pub fn whole_text_block<'a>(doc: &Node<'a>, id_list: &IdList, within: &str) -> Result<TextHit<'a>> {
     let (block, pos) = locate_block(doc, id_list, within)?;
     if !block.node_type().inline_content() {
-        return Err(Error::Other(
-            format!(
-                "{within} is a <{}>, not a text block; replace without find rewrites one text block",
-                block.node_type().name()
-            )
-            .into(),
-        ));
+        return Err(Error::Other(format!(
+            "{within} is a <{}>, not a text block; replace without find rewrites one text block",
+            block.node_type().name()
+        )));
     }
     let end = block.content().size();
     Ok(TextHit {
@@ -125,25 +117,17 @@ pub fn find_match<'a>(
     }
 
     if hits.is_empty() {
-        return Err(Error::Other(
-            format!("\"{needle}\" is not in {within}").into(),
-        ));
+        return Err(Error::Other(format!("\"{needle}\" is not in {within}")));
     }
     match nth {
-        None if hits.len() > 1 => Err(Error::Other(
-            format!(
-                "\"{needle}\" appears {} times; add nth or a longer find",
-                hits.len()
-            )
-            .into(),
-        )),
-        Some(n) if n == 0 || n > hits.len() => Err(Error::Other(
-            format!(
-                "\"{needle}\" appears {} times, so there is no match {n}",
-                hits.len()
-            )
-            .into(),
-        )),
+        None if hits.len() > 1 => Err(Error::Other(format!(
+            "\"{needle}\" appears {} times; add nth or a longer find",
+            hits.len()
+        ))),
+        Some(n) if n == 0 || n > hits.len() => Err(Error::Other(format!(
+            "\"{needle}\" appears {} times, so there is no match {n}",
+            hits.len()
+        ))),
         Some(n) => Ok(hits.swap_remove(n - 1)),
         None => Ok(hits.swap_remove(0)),
     }

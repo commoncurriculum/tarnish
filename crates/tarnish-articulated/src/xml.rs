@@ -44,13 +44,10 @@ impl XmlOptions {
 pub fn to_xml(doc: &Node<'_>, id_list: &IdList, opts: &XmlOptions) -> Result<String> {
     let content_size = doc.content().size();
     if id_list.len() != content_size {
-        return Err(Error::Range(
-            format!(
-                "the document has {} character ids for {content_size} positions",
-                id_list.len()
-            )
-            .into(),
-        ));
+        return Err(Error::Range(format!(
+            "the document has {} character ids for {content_size} positions",
+            id_list.len()
+        )));
     }
 
     let doc_name = doc.node_type().name();

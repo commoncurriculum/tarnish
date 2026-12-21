@@ -51,10 +51,9 @@ impl ElementId {
 
     pub fn parse(raw: &str) -> Result<Self> {
         let Some(colon) = raw.rfind(':') else {
-            return Err(Error::Other(
-                format!("\"{raw}\" is not a block id; copy ids exactly as the document shows them")
-                    .into(),
-            ));
+            return Err(Error::Other(format!(
+                "\"{raw}\" is not a block id; copy ids exactly as the document shows them"
+            )));
         };
         let bunch_id = &raw[..colon];
         let digits = &raw[colon + 1..];
@@ -63,16 +62,14 @@ impl ElementId {
             || (digits.len() > 1 && digits.starts_with('0'))
             || !digits.bytes().all(|b| b.is_ascii_digit())
         {
-            return Err(Error::Other(
-                format!("\"{raw}\" is not a block id; copy ids exactly as the document shows them")
-                    .into(),
-            ));
+            return Err(Error::Other(format!(
+                "\"{raw}\" is not a block id; copy ids exactly as the document shows them"
+            )));
         }
         let counter: u64 = digits.parse().map_err(|_| {
-            Error::Other(
-                format!("\"{raw}\" is not a block id; copy ids exactly as the document shows them")
-                    .into(),
-            )
+            Error::Other(format!(
+                "\"{raw}\" is not a block id; copy ids exactly as the document shows them"
+            ))
         })?;
         Ok(ElementId {
             bunch_id: bunch_id.to_owned(),
@@ -276,9 +273,10 @@ impl IdList {
     /// Returns `(bunch_id, counter)` for present position `pos`.
     pub fn at(&self, pos: usize) -> Result<(&str, u64)> {
         if pos >= self.len {
-            return Err(Error::Range(
-                format!("IdList position {pos} out of bounds (len {})", self.len).into(),
-            ));
+            return Err(Error::Range(format!(
+                "IdList position {pos} out of bounds (len {})",
+                self.len
+            )));
         }
         let idx = self.runs.partition_point(|r| r.present_end <= pos);
         let run = &self.runs[idx];
@@ -325,14 +323,14 @@ impl IdList {
             (Some(el), Bind::Left) => {
                 // Immediately after `el`: indexOf(el, "left") + 1
                 let idx = self.index_of(el, Bias::Left).ok_or_else(|| {
-                    Error::Range(format!("cursor id {} not known in IdList", el.format()).into())
+                    Error::Range(format!("cursor id {} not known in IdList", el.format()))
                 })?;
                 Ok((idx + 1) as usize)
             }
             (Some(el), Bind::Right) => {
                 // Immediately before `el`: indexOf(el, "right")
                 let idx = self.index_of(el, Bias::Right).ok_or_else(|| {
-                    Error::Range(format!("cursor id {} not known in IdList", el.format()).into())
+                    Error::Range(format!("cursor id {} not known in IdList", el.format()))
                 })?;
                 Ok(idx as usize)
             }
@@ -362,13 +360,10 @@ impl IdList {
     /// Mark present positions `[from, to)` as deleted.
     pub fn delete_range(&mut self, from: usize, to: usize) -> Result<()> {
         if from > to || to > self.len {
-            return Err(Error::Range(
-                format!(
-                    "delete_range({from}, {to}) out of bounds (len {})",
-                    self.len
-                )
-                .into(),
-            ));
+            return Err(Error::Range(format!(
+                "delete_range({from}, {to}) out of bounds (len {})",
+                self.len
+            )));
         }
         if from == to {
             return Ok(());
@@ -469,9 +464,10 @@ impl IdList {
                 return Ok(());
             }
         }
-        Err(Error::Range(
-            format!("insert_after anchor {} not found in IdList", rel.format()).into(),
-        ))
+        Err(Error::Range(format!(
+            "insert_after anchor {} not found in IdList",
+            rel.format()
+        )))
     }
 
     /// Insert `count` present ids starting at `new_id` immediately before `relative_id`
@@ -519,9 +515,10 @@ impl IdList {
                 return Ok(());
             }
         }
-        Err(Error::Range(
-            format!("insert_before anchor {} not found in IdList", rel.format()).into(),
-        ))
+        Err(Error::Range(format!(
+            "insert_before anchor {} not found in IdList",
+            rel.format()
+        )))
     }
 
     fn rebuild_index(&mut self) {

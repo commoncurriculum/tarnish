@@ -1,4 +1,4 @@
-defmodule Tarnish.RuntimeTest do
+defmodule Tarnish.CompileOnceTest do
   use ExUnit.Case, async: false
 
   @sample_spec %{

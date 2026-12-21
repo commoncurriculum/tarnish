@@ -206,7 +206,7 @@ fn apply_replace_range(
 fn apply_step<'a>(tr: &mut Transform<'a>, step: Step<'a>) -> Result<()> {
     match tr.maybe_step(step)? {
         StepResult::Ok(_) => Ok(()),
-        StepResult::Failed(reason) => Err(Error::Other(reason.into())),
+        StepResult::Failed(reason) => Err(Error::Other(reason)),
     }
 }
 
@@ -463,7 +463,7 @@ fn apply_one<'a>(
                     .map(|v| v.to_value())
                     .unwrap_or(Value::Null);
                 if &current != expected {
-                    return Err(Error::Other(format!("attribute changed: {attr}").into()));
+                    return Err(Error::Other(format!("attribute changed: {attr}")));
                 }
             }
             let value = obj.get("value").cloned();
@@ -490,6 +490,6 @@ fn apply_one<'a>(
                 },
             )
         }
-        other => Err(Error::Type(format!("Unknown update type: {other}").into())),
+        other => Err(Error::Type(format!("Unknown update type: {other}"))),
     }
 }

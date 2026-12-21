@@ -162,6 +162,16 @@ fn articulated_doc_dump<'a>(
     (doc_term, state).encode(env)
 }
 
+macro_rules! read_light {
+    ($env:expr, $expr:expr) => {
+        match $expr {
+            Ok(v) => v,
+            Err(Unread::Heavy) => return Ok(crate::dirty($env)),
+            Err(Unread::NotJson) => return Err(rustler::Error::BadArg),
+        }
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Stateless NIFs (accept either Elixir maps or raw JSON binary strings)
 // ---------------------------------------------------------------------------
@@ -176,16 +186,11 @@ fn articulated_to_xml<'a>(
 ) -> NifResult<Term<'a>> {
     crate::light(env, || {
         let mut reader = Reader::new(crate::LIGHT.weight);
-        let doc_input = match JsonInput::read(&mut reader, doc_term, crate::LIGHT.weight) {
-            Ok(v) => v,
-            Err(Unread::Heavy) => return Ok(crate::dirty(env)),
-            Err(Unread::NotJson) => return Err(rustler::Error::BadArg),
-        };
-        let opts_val = match reader.read(managed_attrs) {
-            Ok(v) => v,
-            Err(Unread::Heavy) => return Ok(crate::dirty(env)),
-            Err(Unread::NotJson) => return Err(rustler::Error::BadArg),
-        };
+        let doc_input = read_light!(
+            env,
+            JsonInput::read(&mut reader, doc_term, crate::LIGHT.weight)
+        );
+        let opts_val = read_light!(env, reader.read(managed_attrs));
         Ok(run_to_xml(env, &schema.0, doc_input, state, &opts_val))
     })
 }
@@ -261,16 +266,14 @@ fn articulated_updates_from_edit<'a>(
 ) -> NifResult<Term<'a>> {
     crate::light(env, || {
         let mut reader = Reader::new(crate::LIGHT.weight);
-        let doc_input = match JsonInput::read(&mut reader, doc_term, crate::LIGHT.weight) {
-            Ok(v) => v,
-            Err(Unread::Heavy) => return Ok(crate::dirty(env)),
-            Err(Unread::NotJson) => return Err(rustler::Error::BadArg),
-        };
-        let edit_input = match JsonInput::read(&mut reader, edit_term, crate::LIGHT.weight) {
-            Ok(v) => v,
-            Err(Unread::Heavy) => return Ok(crate::dirty(env)),
-            Err(Unread::NotJson) => return Err(rustler::Error::BadArg),
-        };
+        let doc_input = read_light!(
+            env,
+            JsonInput::read(&mut reader, doc_term, crate::LIGHT.weight)
+        );
+        let edit_input = read_light!(
+            env,
+            JsonInput::read(&mut reader, edit_term, crate::LIGHT.weight)
+        );
         Ok(write_edit_result(
             env,
             run_edit(&schema.0, doc_input, state, edit_input, bunch_prefix),
@@ -344,16 +347,14 @@ fn articulated_apply_updates<'a>(
 ) -> NifResult<Term<'a>> {
     crate::light(env, || {
         let mut reader = Reader::new(crate::LIGHT.weight);
-        let doc_input = match JsonInput::read(&mut reader, doc_term, crate::LIGHT.weight) {
-            Ok(v) => v,
-            Err(Unread::Heavy) => return Ok(crate::dirty(env)),
-            Err(Unread::NotJson) => return Err(rustler::Error::BadArg),
-        };
-        let updates_input = match JsonInput::read(&mut reader, updates_term, crate::LIGHT.weight) {
-            Ok(v) => v,
-            Err(Unread::Heavy) => return Ok(crate::dirty(env)),
-            Err(Unread::NotJson) => return Err(rustler::Error::BadArg),
-        };
+        let doc_input = read_light!(
+            env,
+            JsonInput::read(&mut reader, doc_term, crate::LIGHT.weight)
+        );
+        let updates_input = read_light!(
+            env,
+            JsonInput::read(&mut reader, updates_term, crate::LIGHT.weight)
+        );
         Ok(write_edit_result(
             env,
             run_apply(

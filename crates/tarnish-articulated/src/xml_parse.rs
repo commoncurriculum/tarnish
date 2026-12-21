@@ -21,13 +21,13 @@ pub enum XmlNode {
 fn read_attrs(start: &BytesStart<'_>) -> Result<Vec<(String, String)>> {
     let mut attrs = Vec::new();
     for attr in start.attributes() {
-        let attr = attr.map_err(|e| Error::Other(format!("invalid XML attribute: {e}").into()))?;
+        let attr = attr.map_err(|e| Error::Other(format!("invalid XML attribute: {e}")))?;
         let key = std::str::from_utf8(attr.key.as_ref())
-            .map_err(|e| Error::Other(format!("invalid UTF-8 in attribute name: {e}").into()))?
+            .map_err(|e| Error::Other(format!("invalid UTF-8 in attribute name: {e}")))?
             .to_owned();
         let val = attr
             .unescape_value()
-            .map_err(|e| Error::Other(format!("invalid XML attribute value: {e}").into()))?
+            .map_err(|e| Error::Other(format!("invalid XML attribute value: {e}")))?
             .into_owned();
         attrs.push((key, val));
     }
@@ -45,25 +45,35 @@ fn push_text(target: &mut Vec<XmlNode>, text: String) {
     }
 }
 
+struct OpenElement {
+    tag: String,
+    attrs: Vec<(String, String)>,
+    children: Vec<XmlNode>,
+}
+
 pub fn parse_xml_fragment(input: &str) -> Result<Vec<XmlNode>> {
     let mut reader = Reader::from_str(input);
     reader.config_mut().check_end_names = true;
 
-    let mut stack: Vec<(String, Vec<(String, String)>, Vec<XmlNode>)> = Vec::new();
+    let mut stack: Vec<OpenElement> = Vec::new();
     let mut root: Vec<XmlNode> = Vec::new();
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(start)) => {
                 let tag = std::str::from_utf8(start.name().as_ref())
-                    .map_err(|e| Error::Other(format!("invalid UTF-8 in tag name: {e}").into()))?
+                    .map_err(|e| Error::Other(format!("invalid UTF-8 in tag name: {e}")))?
                     .to_owned();
                 let attrs = read_attrs(&start)?;
-                stack.push((tag, attrs, Vec::new()));
+                stack.push(OpenElement {
+                    tag,
+                    attrs,
+                    children: Vec::new(),
+                });
             }
             Ok(Event::Empty(start)) => {
                 let tag = std::str::from_utf8(start.name().as_ref())
-                    .map_err(|e| Error::Other(format!("invalid UTF-8 in tag name: {e}").into()))?
+                    .map_err(|e| Error::Other(format!("invalid UTF-8 in tag name: {e}")))?
                     .to_owned();
                 let attrs = read_attrs(&start)?;
                 let node = XmlNode::Element {
@@ -72,34 +82,31 @@ pub fn parse_xml_fragment(input: &str) -> Result<Vec<XmlNode>> {
                     children: Vec::new(),
                 };
                 if let Some(parent) = stack.last_mut() {
-                    parent.2.push(node);
+                    parent.children.push(node);
                 } else {
                     root.push(node);
                 }
             }
             Ok(Event::End(end)) => {
                 let close_name = end.name();
-                let close = std::str::from_utf8(close_name.as_ref()).map_err(|e| {
-                    Error::Other(format!("invalid UTF-8 in closing tag: {e}").into())
-                })?;
-                let Some((tag, attrs, children)) = stack.pop() else {
-                    return Err(Error::Other(
-                        format!("unexpected closing tag </{close}>").into(),
-                    ));
+                let close = std::str::from_utf8(close_name.as_ref())
+                    .map_err(|e| Error::Other(format!("invalid UTF-8 in closing tag: {e}")))?;
+                let Some(open) = stack.pop() else {
+                    return Err(Error::Other(format!("unexpected closing tag </{close}>")));
                 };
-                if tag != close {
-                    return Err(Error::Other(
-                        format!("mismatched closing tag: expected </{tag}>, found </{close}>")
-                            .into(),
-                    ));
+                if open.tag != close {
+                    return Err(Error::Other(format!(
+                        "mismatched closing tag: expected </{}>, found </{close}>",
+                        open.tag
+                    )));
                 }
                 let node = XmlNode::Element {
-                    tag,
-                    attrs,
-                    children,
+                    tag: open.tag,
+                    attrs: open.attrs,
+                    children: open.children,
                 };
                 if let Some(parent) = stack.last_mut() {
-                    parent.2.push(node);
+                    parent.children.push(node);
                 } else {
                     root.push(node);
                 }
@@ -107,26 +114,26 @@ pub fn parse_xml_fragment(input: &str) -> Result<Vec<XmlNode>> {
             Ok(Event::Text(text)) => {
                 let s = text
                     .unescape()
-                    .map_err(|e| Error::Other(format!("invalid XML text/entity: {e}").into()))?
+                    .map_err(|e| Error::Other(format!("invalid XML text/entity: {e}")))?
                     .into_owned();
-                let target = stack.last_mut().map_or(&mut root, |p| &mut p.2);
+                let target = stack.last_mut().map_or(&mut root, |p| &mut p.children);
                 push_text(target, s);
             }
             Ok(Event::CData(cdata)) => {
                 let s = std::str::from_utf8(cdata.as_ref())
-                    .map_err(|e| Error::Other(format!("invalid UTF-8 in CDATA: {e}").into()))?
+                    .map_err(|e| Error::Other(format!("invalid UTF-8 in CDATA: {e}")))?
                     .to_owned();
-                let target = stack.last_mut().map_or(&mut root, |p| &mut p.2);
+                let target = stack.last_mut().map_or(&mut root, |p| &mut p.children);
                 push_text(target, s);
             }
             Ok(Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_)) => {}
             Ok(Event::Eof) => break,
-            Err(e) => return Err(Error::Other(format!("XML parse error: {e}").into())),
+            Err(e) => return Err(Error::Other(format!("XML parse error: {e}"))),
         }
     }
 
-    if let Some((tag, _, _)) = stack.pop() {
-        return Err(Error::Other(format!("unclosed tag <{tag}>").into()));
+    if let Some(open) = stack.pop() {
+        return Err(Error::Other(format!("unclosed tag <{}>", open.tag)));
     }
 
     Ok(root)
@@ -175,7 +182,7 @@ pub fn build_attrs_map(
             continue;
         }
         if !spec_attrs.iter().any(|(name, _)| name == k) {
-            return Err(Error::Other(format!("unknown attribute \"{k}\"").into()));
+            return Err(Error::Other(format!("unknown attribute \"{k}\"")));
         }
         map.insert(k.as_str().into(), decode_attr_value(spec_attrs, k, v));
     }
@@ -228,9 +235,9 @@ fn collect_inline(
                     collect_inline(schema, children, &next_marks, out)?;
                 } else if let Some(nt) = schema.node_type(tag) {
                     if !nt.is_inline() {
-                        return Err(Error::Other(
-                            format!("<{tag}> is a block node, not inline content").into(),
-                        ));
+                        return Err(Error::Other(format!(
+                            "<{tag}> is a block node, not inline content"
+                        )));
                     }
                     let attr_map = build_attrs_map(&nt.spec().attrs, attrs, false)?;
                     let content = if nt.is_leaf() {
@@ -243,9 +250,7 @@ fn collect_inline(
                     let created = nt.create_checked(Some(&attr_map), content, active_marks)?;
                     out.push(created);
                 } else {
-                    return Err(Error::Other(
-                        format!("unknown inline node or mark <{tag}>").into(),
-                    ));
+                    return Err(Error::Other(format!("unknown inline node or mark <{tag}>")));
                 }
             }
         }
@@ -261,9 +266,10 @@ pub fn parse_block_nodes(schema: &Schema, xml: &str) -> Result<Vec<Node<'static>
         match node {
             XmlNode::Text(t) => {
                 if !t.trim().is_empty() {
-                    return Err(Error::Other(
-                        format!("unexpected text outside a block: {:?}", t.trim()).into(),
-                    ));
+                    return Err(Error::Other(format!(
+                        "unexpected text outside a block: {:?}",
+                        t.trim()
+                    )));
                 }
             }
             XmlNode::Element { .. } => {
@@ -297,11 +303,9 @@ fn build_block_node_inner(
     };
     let nt: NodeType<'_> = schema
         .node_type(tag)
-        .ok_or_else(|| Error::Other(format!("unknown block type <{tag}>").into()))?;
+        .ok_or_else(|| Error::Other(format!("unknown block type <{tag}>")))?;
     if nt.is_inline() {
-        return Err(Error::Other(
-            format!("<{tag}> is inline, not a block").into(),
-        ));
+        return Err(Error::Other(format!("<{tag}> is inline, not a block")));
     }
 
     let attr_map = build_attrs_map(&nt.spec().attrs, attrs, true)?;
@@ -317,9 +321,10 @@ fn build_block_node_inner(
             match child {
                 XmlNode::Text(t) if t.trim().is_empty() => {}
                 XmlNode::Text(t) => {
-                    return Err(Error::Other(
-                        format!("unexpected text {:?} inside container <{tag}>", t.trim()).into(),
-                    ));
+                    return Err(Error::Other(format!(
+                        "unexpected text {:?} inside container <{tag}>",
+                        t.trim()
+                    )));
                 }
                 XmlNode::Element { .. } => blocks.push(build_block_node(schema, child)?),
             }

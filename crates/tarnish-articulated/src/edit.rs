@@ -66,11 +66,35 @@ fn is_container(nt: &NodeType<'_>) -> bool {
     !nt.is_leaf() && !nt.inline_content()
 }
 
-fn apply_checked<'a>(tr: &mut Transform<'a>, step: Step<'a>, what: &str) -> Result<()> {
+pub(crate) fn apply_checked<'a>(tr: &mut Transform<'a>, step: Step<'a>, what: &str) -> Result<()> {
     match tr.maybe_step(step)? {
         StepResult::Ok(_) => Ok(()),
-        StepResult::Failed(reason) => Err(Error::Other(format!("cannot {what}: {reason}").into())),
+        StepResult::Failed(reason) => Err(Error::Other(format!("cannot {what}: {reason}"))),
     }
+}
+
+pub(crate) fn set_changed_attrs<'a>(
+    tr: &mut Transform<'a>,
+    node: &Node<'a>,
+    pos: usize,
+    attrs: json::Map,
+) -> Result<()> {
+    let mapped = tr.mapping().map(pos, 1);
+    for (k, v) in attrs {
+        let current = node.attrs().get(k.as_str()).map(|val| val.to_value());
+        if current.as_ref() != Some(&v) {
+            apply_checked(
+                tr,
+                Step::Attr {
+                    pos: mapped,
+                    attr: k.into(),
+                    value: Some(v),
+                },
+                "set attribute",
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Computes the marks common to every inline node inside `fragment`.
@@ -92,8 +116,8 @@ fn common_marks<'a>(fragment: &Fragment<'a>) -> Result<Vec<Mark<'a>>> {
     Ok(common)
 }
 
-/// Replaces `[start, end)` inside `block` with `parsed_nodes`. When `parsed_nodes` is plain
-/// unmarked text (`inherit == true`), trims unchanged common prefix/suffix characters so
+/// Replaces `[start, end)` inside `block` with `parsed_nodes`. When `allow_inherit` is true and
+/// `parsed_nodes` is plain unmarked text, trims unchanged common prefix/suffix characters so
 /// untouched words keep their marks and articulated IDs, and inherits the common marks of the
 /// replaced span.
 pub(crate) fn replace_inline<'a>(
@@ -121,8 +145,7 @@ pub(crate) fn replace_inline<'a>(
         }
 
         let old_frag = block.content().cut(start, end);
-        let (old_plain, old_offsets) =
-            crate::find::inline_plain_text(&block.copy(old_frag.clone()))?;
+        let (old_plain, old_offsets) = crate::find::inline_plain_text(&block.copy(old_frag))?;
         let old_chars: Vec<char> = old_plain.chars().collect();
         let new_chars: Vec<char> = new_text.chars().collect();
 
@@ -169,10 +192,14 @@ pub(crate) fn replace_inline<'a>(
         return Ok(());
     }
 
-    let slice = if parsed_nodes.is_empty() {
+    let new_frag = Fragment::from_array(parsed_nodes);
+    if block.content().cut(start, end) == new_frag {
+        return Ok(());
+    }
+    let slice = if new_frag.size() == 0 {
         Slice::empty()
     } else {
-        Slice::new(Fragment::from_array(parsed_nodes), 0, 0)
+        Slice::new(new_frag, 0, 0)
     };
     tr.replace(content_start + start, content_start + end, &slice)?;
     Ok(())
@@ -185,14 +212,11 @@ fn run_edit(
     bunch_prefix: &str,
 ) -> Result<(Vec<Value>, Vec<String>)> {
     if id_list.len() != doc.content().size() {
-        return Err(Error::Range(
-            format!(
-                "the document has {} character ids for {} positions",
-                id_list.len(),
-                doc.content().size()
-            )
-            .into(),
-        ));
+        return Err(Error::Range(format!(
+            "the document has {} character ids for {} positions",
+            id_list.len(),
+            doc.content().size()
+        )));
     }
 
     let obj = edit
@@ -225,7 +249,7 @@ fn run_edit(
             crate::rewrite::run_rewrite(&doc, &id_list, &schema, content_xml, &mut tr)?;
         }
         other => {
-            return Err(Error::Other(format!("unsupported edit op: {other}").into()));
+            return Err(Error::Other(format!("unsupported edit op: {other}")));
         }
     }
 
@@ -318,7 +342,7 @@ fn op_mark<'a>(
 
     let mt = schema
         .mark_type(mark_name)
-        .ok_or_else(|| Error::Other(format!("unknown mark <{mark_name}>").into()))?;
+        .ok_or_else(|| Error::Other(format!("unknown mark <{mark_name}>")))?;
     let entries = parse_attr_entries(obj.get("attrs"))?;
     let attr_map = build_attrs_map(&mt.spec().attrs, &entries, false)?;
     let mark = schema.mark(&mt, Some(&attr_map))?;
@@ -327,9 +351,7 @@ fn op_mark<'a>(
         "add" => MarkOp::Add,
         "remove" => MarkOp::Remove,
         other => {
-            return Err(Error::Other(
-                format!("invalid mark action \"{other}\"").into(),
-            ));
+            return Err(Error::Other(format!("invalid mark action \"{other}\"")));
         }
     };
     apply_checked(
@@ -372,9 +394,7 @@ fn op_set<'a>(
             .as_str()
             .ok_or_else(|| Error::Type("set id must be a string".into()))?;
         if !seen.insert(s.to_owned()) {
-            return Err(Error::Other(
-                format!("{s} set twice in the same set").into(),
-            ));
+            return Err(Error::Other(format!("{s} set twice in the same set")));
         }
         located.push(locate_block(doc, id_list, s)?);
     }
@@ -383,7 +403,7 @@ fn op_set<'a>(
         let target_type = match new_type_name {
             Some(name) => schema
                 .node_type(name)
-                .ok_or_else(|| Error::Other(format!("unknown block type <{name}>").into()))?,
+                .ok_or_else(|| Error::Other(format!("unknown block type <{name}>")))?,
             None => node.node_type(),
         };
         let retype = target_type.name() != node.node_type().name();
@@ -428,20 +448,7 @@ fn op_set<'a>(
             }
             intents.push(Some(StepIntent::Retype));
         } else {
-            for (k, v) in parsed_attrs {
-                let current = node.attrs().get(k.as_str()).map(|val| val.to_value());
-                if current.as_ref() != Some(&v) {
-                    apply_checked(
-                        tr,
-                        Step::Attr {
-                            pos: mapped,
-                            attr: k.into(),
-                            value: Some(v),
-                        },
-                        "set attribute",
-                    )?;
-                }
-            }
+            set_changed_attrs(tr, &node, pos, parsed_attrs)?;
         }
     }
     Ok(())
@@ -479,9 +486,9 @@ fn op_insert<'a>(
         "after" => pos + target.node_size(),
         "start" | "end" => {
             if !is_container(&target.node_type()) {
-                return Err(Error::Other(
-                    format!("{id_str} holds no blocks; use before or after").into(),
-                ));
+                return Err(Error::Other(format!(
+                    "{id_str} holds no blocks; use before or after"
+                )));
             }
             let inside = doc.resolve(pos + 1)?;
             let count = target.child_count();
@@ -501,9 +508,7 @@ fn op_insert<'a>(
             chosen
         }
         other => {
-            return Err(Error::Other(
-                format!("invalid insert at \"{other}\"").into(),
-            ));
+            return Err(Error::Other(format!("invalid insert at \"{other}\"")));
         }
     };
 
@@ -544,9 +549,7 @@ fn op_delete<'a>(
             .as_str()
             .ok_or_else(|| Error::Type("delete id must be a string".into()))?;
         if !seen.insert(s.to_owned()) {
-            return Err(Error::Other(
-                format!("{s} listed twice in the same delete").into(),
-            ));
+            return Err(Error::Other(format!("{s} listed twice in the same delete")));
         }
         let (node, pos) = locate_block(doc, id_list, s)?;
         ranges.push((pos, pos + node.node_size()));
@@ -608,10 +611,9 @@ fn op_split<'a>(
     let (_before_node, pos) = locate_block(doc, id_list, before_str)?;
     let resolved = doc.resolve(pos)?;
     if resolved.depth() == 0 {
-        return Err(Error::Other(
-            format!("{before_str} is at the top of the document, so there is no block around it to split")
-                .into(),
-        ));
+        return Err(Error::Other(format!(
+            "{before_str} is at the top of the document, so there is no block around it to split"
+        )));
     }
     let parent = resolved.parent();
     let ast = parse_xml_fragment(into_xml)?;
@@ -626,13 +628,10 @@ fn op_split<'a>(
     }
     let into_node = build_block_shell(schema, &elems[0])?;
     if !is_container(&into_node.node_type()) {
-        return Err(Error::Other(
-            format!(
-                "<{}> holds no blocks, so it can't take the blocks from {before_str} on",
-                into_node.node_type().name()
-            )
-            .into(),
-        ));
+        return Err(Error::Other(format!(
+            "<{}> holds no blocks, so it can't take the blocks from {before_str} on",
+            into_node.node_type().name()
+        )));
     }
     let end = resolved.end(resolved.depth());
     let into_content_size = into_node.content().size();
@@ -677,9 +676,9 @@ fn op_join<'a>(
             .resolve(first_pos)?
             .same_parent(&doc.resolve(second_pos)?)
     {
-        return Err(Error::Other(
-            format!("{first_str} and {second_str} aren't next to each other").into(),
-        ));
+        return Err(Error::Other(format!(
+            "{first_str} and {second_str} aren't next to each other"
+        )));
     }
     if first_node.node_type().is_leaf() || second_node.node_type().is_leaf() {
         return Err(Error::Other(
@@ -687,14 +686,11 @@ fn op_join<'a>(
         ));
     }
     if first_node.node_type().inline_content() != second_node.node_type().inline_content() {
-        return Err(Error::Other(
-            format!(
-                "cannot join <{}> and <{}>",
-                first_node.node_type().name(),
-                second_node.node_type().name()
-            )
-            .into(),
-        ));
+        return Err(Error::Other(format!(
+            "cannot join <{}> and <{}>",
+            first_node.node_type().name(),
+            second_node.node_type().name()
+        )));
     }
     let between = match separator {
         Some(sep) if !sep.is_empty() => {
