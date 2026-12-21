@@ -12,6 +12,10 @@ description = "The Elixir binding of tarnish: tarnish-nif's ProseMirror function
 crate-type = ["cdylib"]
 doctest = false
 
+[features]
+default = ["jsc"]
+jsc = ["tarnish-nif/jsc"]
+
 [dependencies]
 rustler = "0.38"
 tarnish-nif = { path = "../tarnish-nif" }

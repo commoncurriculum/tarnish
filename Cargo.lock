@@ -1966,6 +1966,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tarnish-jsc"
+version = "0.1.0"
+dependencies = [
+ "tarnish",
+ "tarnish-html",
+]
+
+[[package]]
 name = "tarnish-markdown"
 version = "0.1.0"
 dependencies = [
@@ -1982,6 +1990,8 @@ dependencies = [
  "rayon",
  "rustler",
  "tarnish",
+ "tarnish-html",
+ "tarnish-jsc",
 ]
 
 [[package]]

@@ -62,6 +62,7 @@
 #![forbid(unsafe_code)]
 
 mod dom;
+pub mod dynamic;
 mod element;
 mod interface;
 pub mod names;
@@ -73,6 +74,7 @@ mod tree;
 mod write;
 
 pub use dom::{HtmlDom, HtmlNode};
+pub use dynamic::DynamicHtml;
 pub use write::HtmlWriter;
 
 use tarnish::dom::{DomParser, DomSerializer, ParseOptions};

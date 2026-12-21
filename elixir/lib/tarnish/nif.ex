@@ -109,6 +109,35 @@ defmodule Tarnish.NIF do
       def convert(_requests), do: :erlang.nif_error(:nif_not_loaded)
       @doc false
       def convert_light(_request), do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def html_compile(_spec), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def html_schema(_html), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def html_parse(_html, _input), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def html_parse_dirty(_html, _input), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def html_serialize(_html, _doc), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def html_serialize_dirty(_html, _doc), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def html_serialize_batch(_html, _docs), do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def runtime_available, do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def runtime_start(_bundle), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def runtime_report(_runtime), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def runtime_call_light(_runtime, _operation, _input, _options),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def runtime_call_dirty(_runtime, _operation, _input, _options),
+        do: :erlang.nif_error(:nif_not_loaded)
     end
   end
 end

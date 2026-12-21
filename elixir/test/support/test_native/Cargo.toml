@@ -18,7 +18,7 @@ doctest = false
 rustler = "0.38"
 tarnish = { path = "../../../../crates/tarnish" }
 tarnish-html = { path = "../../../../crates/tarnish-html" }
-tarnish-nif = { path = "../../../../crates/tarnish-nif" }
+tarnish-nif = { path = "../../../../crates/tarnish-nif", features = ["jsc"] }
 
 [dev-dependencies]
 tarnish-nif = { path = "../../../../crates/tarnish-nif", features = ["parity"] }
