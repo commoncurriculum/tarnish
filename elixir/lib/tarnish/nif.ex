@@ -126,20 +126,6 @@ defmodule Tarnish.NIF do
       def html_serialize_batch(_html, _docs), do: :erlang.nif_error(:nif_not_loaded)
 
       @doc false
-      def runtime_available, do: :erlang.nif_error(:nif_not_loaded)
-      @doc false
-      def runtime_start(_bundle), do: :erlang.nif_error(:nif_not_loaded)
-      @doc false
-      def runtime_report(_runtime), do: :erlang.nif_error(:nif_not_loaded)
-      @doc false
-      def runtime_call_light(_runtime, _operation, _input, _options),
-        do: :erlang.nif_error(:nif_not_loaded)
-
-      @doc false
-      def runtime_call_dirty(_runtime, _operation, _input, _options),
-        do: :erlang.nif_error(:nif_not_loaded)
-
-      @doc false
       def articulated_to_xml(_schema, _doc, _state, _managed_attrs),
         do: :erlang.nif_error(:nif_not_loaded)
 
@@ -182,6 +168,27 @@ defmodule Tarnish.NIF do
       @doc false
       def articulated_apply_updates_with_html_batch(_html, _items, _require_anchor),
         do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_open(_schema, _doc, _state), do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_doc_to_xml(_handle, _managed_attrs),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_doc_updates_from_edit(_handle, _edit, _prefix),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_doc_apply_updates(_handle, _updates, _require_anchor),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_doc_to_html(_html, _handle), do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_doc_dump(_handle, _raw_json), do: :erlang.nif_error(:nif_not_loaded)
     end
   end
 end

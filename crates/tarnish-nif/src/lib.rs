@@ -26,7 +26,6 @@ mod html;
 #[cfg(feature = "parity")]
 pub mod parity;
 mod prosemirror;
-mod runtime;
 mod share;
 mod term;
 mod view;

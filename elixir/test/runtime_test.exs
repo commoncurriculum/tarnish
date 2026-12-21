@@ -70,94 +70,6 @@ defmodule Tarnish.RuntimeTest do
     assert Tarnish.Node.text_content(node) == "IntroRead this and docs."
   end
 
-  test "Tarnish.Runtime boots a JS bundle, introspects schema into native Rust, and runs custom ops in-process" do
-    if Tarnish.Runtime.available?() do
-      bundle = """
-      const schema = {
-        topNodeType: { name: "doc" },
-        nodes: {
-          doc: { spec: { content: "block+" } },
-          paragraph: {
-            spec: {
-              group: "block",
-              content: "inline*",
-              toDOM() { return ["p", 0]; },
-              parseDOM: [{ tag: "p" }]
-            }
-          },
-          heading: {
-            spec: {
-              group: "block",
-              content: "inline*",
-              attrs: { level: { default: 1 } },
-              toDOM(node) { return ["h" + node.attrs.level, 0]; },
-              parseDOM: [{ tag: "h2", attrs: { level: 2 } }]
-            }
-          },
-          text: { spec: { group: "inline" } }
-        },
-        marks: {
-          strong: {
-            spec: {
-              toDOM() { return ["strong", 0]; },
-              parseDOM: [{ tag: "strong" }]
-            }
-          }
-        }
-      };
-      globalThis.TarnishApp = {
-        schema,
-        dispatch(op, input, opts) {
-          if (op === "custom") return { got: input, opts: opts ?? null };
-          throw new Error("unexpected JS call: " + op);
-        }
-      };
-      """
-
-      {:ok, pid} = Tarnish.Runtime.start_link(name: :test_tarnish_rt, code: bundle, size: 2)
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
-
-      rep = Tarnish.Runtime.report(:test_tarnish_rt)
-      assert rep["has_native_html"] == true
-      assert rep["full_native_to_dom"] == true
-      assert rep["unsupported_to_dom"] == []
-
-      doc = %{
-        "type" => "doc",
-        "content" => [
-          %{
-            "type" => "heading",
-            "attrs" => %{"level" => 2},
-            "content" => [%{"type" => "text", "text" => "Hello"}]
-          },
-          %{
-            "type" => "paragraph",
-            "content" => [
-              %{"type" => "text", "text" => "World", "marks" => [%{"type" => "strong"}]}
-            ]
-          }
-        ]
-      }
-
-      # Runs 100% in native Rust HtmlWriter (JS dispatch throws if touched!)
-      assert {:ok, "<h2>Hello</h2><p><strong>World</strong></p>"} =
-               Tarnish.Runtime.call("serializeHTML", doc, pool: :test_tarnish_rt)
-
-      # Custom JS ops run in-process in JSC
-      assert {:ok, %{"got" => %{"a" => 1}, "opts" => %{"flag" => true}}} =
-               Tarnish.Runtime.call("custom", %{"a" => 1},
-                 pool: :test_tarnish_rt,
-                 options: %{"flag" => true}
-               )
-
-      # Batch dispatch across worker pool
-      batch =
-        Tarnish.Runtime.each(List.duplicate({"serializeHTML", doc}, 8), pool: :test_tarnish_rt)
-
-      assert batch == List.duplicate({:ok, "<h2>Hello</h2><p><strong>World</strong></p>"}, 8)
-    end
-  end
-
   test "Tarnish.Articulated runs full cold read -> edit -> apply -> HTML loop in pure Rust" do
     engine = Tarnish.Html.compile!(@sample_spec)
     schema = Tarnish.Html.schema(engine)
@@ -380,21 +292,77 @@ defmodule Tarnish.RuntimeTest do
 
     assert xml =~ ~s(title="B")
 
-    # 7. delete + rewrite
+    # 7. delete + rewrite (ID-preserving)
     {acc, xml, _} = step.(acc, %{"op" => "delete", "ids" => ["base.0:0"]}, "e7")
     refute xml =~ ~s(title="A")
+
+    [_, section_b_id] = Regex.run(~r/<section id="([^"]+)" title="B"/, xml)
 
     {_acc, xml, html} =
       step.(
         acc,
         %{
           "op" => "rewrite",
-          "content" => ~s(<section title="Final"><paragraph>Done</paragraph></section>)
+          "content" =>
+            ~s(<section id="#{section_b_id}" title="Final"><paragraph>Done</paragraph></section>)
         },
         "e8"
       )
 
+    assert xml =~ ~s(id="#{section_b_id}")
     assert xml =~ ~s(title="Final")
     assert html == ~s(<section data-title="Final"><p>Done</p></section>)
+  end
+
+  test "Tarnish.Articulated supports raw JSON binaries and opaque handle pipelines" do
+    spec_json = Jason.encode!(@sample_spec)
+    engine = Tarnish.Html.compile!(spec_json)
+    schema = Tarnish.Html.schema(engine)
+
+    doc_json =
+      Jason.encode!(%{
+        "type" => "doc",
+        "content" => [
+          %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "Alpha beta"}]}
+        ]
+      })
+
+    state =
+      Jason.encode!(%{
+        bunchIds: ["base.0"],
+        signedCounts: [12],
+        startCounterDeltas: [],
+        startCounterValues: []
+      })
+
+    # Raw JSON binary directly to Tarnish.Html.to_html
+    assert {:ok, "<p>Alpha beta</p>"} = Tarnish.Html.to_html(engine, doc_json)
+
+    # Open once, run XML -> edit -> apply -> HTML -> raw JSON dump without re-parsing
+    assert {:ok, handle} = Tarnish.Articulated.open(schema, doc_json, state)
+    assert {:ok, xml} = Tarnish.Articulated.doc_to_xml(handle)
+    assert xml =~ ~s(<paragraph id="base.0:0">Alpha beta</paragraph>)
+
+    edit_json =
+      Jason.encode!(%{
+        "op" => "replace",
+        "in" => "base.0:0",
+        "find" => "beta",
+        "content" => "<strong>gamma</strong>"
+      })
+
+    assert {:ok, %{"updates" => updates}} =
+             Tarnish.Articulated.doc_updates_from_edit(handle, edit_json, "h1")
+
+    assert {:ok, handle2} = Tarnish.Articulated.doc_apply_updates(handle, updates)
+    assert {:conflict, _} = Tarnish.Articulated.doc_apply_updates(handle2, updates)
+
+    assert {:ok, "<p>Alpha <strong>gamma</strong></p>"} =
+             Tarnish.Articulated.doc_to_html(engine, handle2)
+
+    {raw_doc, raw_state} = Tarnish.Articulated.doc_dump(handle2, raw_json: true)
+    assert is_binary(raw_doc)
+    assert is_binary(raw_state)
+    assert {:ok, "<p>Alpha <strong>gamma</strong></p>"} = Tarnish.Html.to_html(engine, raw_doc)
   end
 end

@@ -13,9 +13,9 @@ defmodule Tarnish.Html do
 
   @type t :: %__MODULE__{ref: reference()}
 
-  @doc "Compiles a declarative `%{\"schema\" => ..., \"toDOM\" => ..., \"parseDOM\" => ...}` spec."
-  @spec compile(map()) :: {:ok, t()} | {:error, String.t()}
-  def compile(spec) when is_map(spec) do
+  @doc "Compiles a declarative `%{\"schema\" => ..., \"toDOM\" => ..., \"parseDOM\" => ...}` spec (map or JSON binary)."
+  @spec compile(map() | String.t()) :: {:ok, t()} | {:error, String.t()}
+  def compile(spec) when is_map(spec) or is_binary(spec) do
     case @native.html_compile(spec) do
       {:ok, ref} -> {:ok, %__MODULE__{ref: ref}}
       {:error, reason} -> {:error, reason}
@@ -23,7 +23,7 @@ defmodule Tarnish.Html do
   end
 
   @doc "Compiles a spec or raises on error."
-  @spec compile!(map()) :: t()
+  @spec compile!(map() | String.t()) :: t()
   def compile!(spec) do
     case compile(spec) do
       {:ok, compiled} -> compiled
@@ -44,17 +44,17 @@ defmodule Tarnish.Html do
     end
   end
 
-  @doc "Serializes a ProseMirror JSON document map to HTML using the DOM-less Rust HtmlWriter."
-  @spec to_html(t(), map()) :: {:ok, String.t()} | {:error, String.t()}
-  def to_html(%__MODULE__{ref: ref}, doc_json) when is_map(doc_json) do
+  @doc "Serializes a ProseMirror JSON document (map or raw JSON binary) to HTML using the DOM-less Rust HtmlWriter."
+  @spec to_html(t(), map() | String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def to_html(%__MODULE__{ref: ref}, doc_json) when is_map(doc_json) or is_binary(doc_json) do
     case @native.html_serialize(ref, doc_json) do
       :dirty -> @native.html_serialize_dirty(ref, doc_json)
       result -> result
     end
   end
 
-  @doc "Serializes a batch of ProseMirror JSON documents in parallel across Rust threads."
-  @spec to_html_batch(t(), [map()]) :: [{:ok, String.t()} | {:error, String.t()}]
+  @doc "Serializes a batch of ProseMirror JSON documents (maps or raw JSON binaries) in parallel across Rust threads."
+  @spec to_html_batch(t(), [map() | String.t()]) :: [{:ok, String.t()} | {:error, String.t()}]
   def to_html_batch(%__MODULE__{ref: ref}, docs) when is_list(docs) do
     @native.html_serialize_batch(ref, docs)
   end

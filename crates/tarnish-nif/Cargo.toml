@@ -18,8 +18,6 @@ mimalloc = ["dep:mimalloc"]
 # The tools that hold an application's NIF to its Node worker. An application turns it on for its
 # examples only, as a dev-dependency's feature, so its NIF never builds them.
 parity = []
-# In-process JavaScriptCore runtime for booting JS bundles with zero app-specific Rust.
-jsc = ["dep:tarnish-jsc"]
 
 [dependencies]
 mimalloc = { version = "0.1", default-features = false, optional = true }
@@ -28,7 +26,6 @@ rustler = { version = "0.38", features = ["big_integer"] }
 tarnish = { path = "../tarnish" }
 tarnish-articulated = { path = "../tarnish-articulated" }
 tarnish-html = { path = "../tarnish-html" }
-tarnish-jsc = { path = "../tarnish-jsc", optional = true }
 
 # musl can't give a library it loads after start the initial-exec thread-locals mimalloc uses by
 # default, and the VM loads a NIF after start.

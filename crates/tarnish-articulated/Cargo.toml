@@ -9,4 +9,5 @@ publish = false
 description = "Schema-agnostic articulated IdList and XML serialization for ProseMirror documents on tarnish."
 
 [dependencies]
+quick-xml = "0.37"
 tarnish = { path = "../tarnish" }

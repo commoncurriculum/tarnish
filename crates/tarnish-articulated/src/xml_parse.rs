@@ -1,9 +1,11 @@
-//! Minimal, schema-agnostic XML fragment parser for articulated XML edits.
+//! Schema-agnostic XML fragment parser for articulated XML edits, backed by `quick-xml`.
 //!
-//! Parses inline or block XML fragments (`<tag attr="val">...</tag>`, `<tag/>`, text, and
-//! XML character/entity references) into an AST and builds `tarnish::Node` / `tarnish::Mark`
-//! values against any runtime ProseMirror `Schema`.
+//! Parses inline or block XML fragments (`<tag attr="val">...</tag>`, `<tag/>`, text, CDATA,
+//! comments, and XML character/entity references) into an AST and builds `tarnish::Node` /
+//! `tarnish::Mark` values against any runtime ProseMirror `Schema`.
 
+use quick_xml::Reader;
+use quick_xml::events::{BytesStart, Event};
 use tarnish::{Error, Fragment, Mark, Node, NodeType, Result, Schema, Value, json};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,224 +18,118 @@ pub enum XmlNode {
     Text(String),
 }
 
-struct Parser<'a> {
-    src: &'a str,
-    pos: usize,
+fn read_attrs(start: &BytesStart<'_>) -> Result<Vec<(String, String)>> {
+    let mut attrs = Vec::new();
+    for attr in start.attributes() {
+        let attr = attr.map_err(|e| Error::Other(format!("invalid XML attribute: {e}").into()))?;
+        let key = std::str::from_utf8(attr.key.as_ref())
+            .map_err(|e| Error::Other(format!("invalid UTF-8 in attribute name: {e}").into()))?
+            .to_owned();
+        let val = attr
+            .unescape_value()
+            .map_err(|e| Error::Other(format!("invalid XML attribute value: {e}").into()))?
+            .into_owned();
+        attrs.push((key, val));
+    }
+    Ok(attrs)
 }
 
-impl<'a> Parser<'a> {
-    fn new(src: &'a str) -> Self {
-        Parser { src, pos: 0 }
+fn push_text(target: &mut Vec<XmlNode>, text: String) {
+    if text.is_empty() {
+        return;
     }
-
-    fn rest(&self) -> &'a str {
-        &self.src[self.pos..]
-    }
-
-    fn peek(&self) -> Option<char> {
-        self.rest().chars().next()
-    }
-
-    fn bump(&mut self) -> Option<char> {
-        let ch = self.peek()?;
-        self.pos += ch.len_utf8();
-        Some(ch)
-    }
-
-    fn skip_ws(&mut self) {
-        while let Some(c) = self.peek() {
-            if matches!(c, ' ' | '\t' | '\r' | '\n') {
-                self.bump();
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn parse_nodes(&mut self, stop_tag: Option<&str>) -> Result<Vec<XmlNode>> {
-        let mut nodes = Vec::new();
-        while self.pos < self.src.len() {
-            if self.rest().starts_with("</") {
-                if let Some(expected) = stop_tag {
-                    self.pos += 2;
-                    let name = self.read_name()?;
-                    self.skip_ws();
-                    if self.bump() != Some('>') {
-                        return Err(Error::Other(
-                            format!("expected '>' closing </{name}>").into(),
-                        ));
-                    }
-                    if name != expected {
-                        return Err(Error::Other(
-                            format!("mismatched closing tag </{name}>, expected </{expected}>")
-                                .into(),
-                        ));
-                    }
-                    return Ok(nodes);
-                }
-                return Err(Error::Other("unexpected closing tag".into()));
-            }
-            if self.peek() == Some('<') {
-                nodes.push(self.parse_element()?);
-            } else {
-                let start = self.pos;
-                while let Some(c) = self.peek() {
-                    if c == '<' {
-                        break;
-                    }
-                    self.bump();
-                }
-                let raw = &self.src[start..self.pos];
-                let unescaped = unescape_xml(raw)?;
-                if !unescaped.is_empty() {
-                    nodes.push(XmlNode::Text(unescaped));
-                }
-            }
-        }
-
-        if let Some(expected) = stop_tag {
-            return Err(Error::Other(format!("unclosed tag <{expected}>").into()));
-        }
-        Ok(nodes)
-    }
-
-    fn parse_element(&mut self) -> Result<XmlNode> {
-        if self.bump() != Some('<') {
-            return Err(Error::Other("expected '<'".into()));
-        }
-        let tag = self.read_name()?;
-        let mut attrs = Vec::new();
-
-        loop {
-            self.skip_ws();
-            if self.rest().starts_with("/>") {
-                self.pos += 2;
-                return Ok(XmlNode::Element {
-                    tag,
-                    attrs,
-                    children: Vec::new(),
-                });
-            }
-            if self.peek() == Some('>') {
-                self.pos += 1;
-                let children = self.parse_nodes(Some(&tag))?;
-                return Ok(XmlNode::Element {
-                    tag,
-                    attrs,
-                    children,
-                });
-            }
-            if self.pos >= self.src.len() {
-                return Err(Error::Other(format!("unclosed start tag <{tag}>").into()));
-            }
-            let name = self.read_name()?;
-            self.skip_ws();
-            if self.bump() != Some('=') {
-                return Err(Error::Other(
-                    format!("expected '=' after attribute \"{name}\" on <{tag}>").into(),
-                ));
-            }
-            self.skip_ws();
-            let quote = match self.bump() {
-                Some(q @ ('"' | '\'')) => q,
-                _ => {
-                    return Err(Error::Other(
-                        format!("expected quoted value for attribute \"{name}\" on <{tag}>").into(),
-                    ));
-                }
-            };
-            let val_start = self.pos;
-            while let Some(c) = self.peek() {
-                if c == quote {
-                    break;
-                }
-                self.bump();
-            }
-            if self.bump() != Some(quote) {
-                return Err(Error::Other(
-                    format!("unterminated attribute \"{name}\" on <{tag}>").into(),
-                ));
-            }
-            let raw_val = &self.src[val_start..self.pos - 1];
-            attrs.push((name, unescape_xml(raw_val)?));
-        }
-    }
-
-    fn read_name(&mut self) -> Result<String> {
-        let start = self.pos;
-        while let Some(c) = self.peek() {
-            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.') {
-                self.bump();
-            } else {
-                break;
-            }
-        }
-        if self.pos == start {
-            return Err(Error::Other("expected XML tag or attribute name".into()));
-        }
-        Ok(self.src[start..self.pos].to_owned())
+    if let Some(XmlNode::Text(prev)) = target.last_mut() {
+        prev.push_str(&text);
+    } else {
+        target.push(XmlNode::Text(text));
     }
 }
 
 pub fn parse_xml_fragment(input: &str) -> Result<Vec<XmlNode>> {
-    let mut parser = Parser::new(input);
-    parser.parse_nodes(None)
-}
+    let mut reader = Reader::from_str(input);
+    reader.config_mut().check_end_names = true;
 
-pub fn unescape_xml(input: &str) -> Result<String> {
-    if !input.contains('&') {
-        return Ok(input.to_owned());
-    }
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.char_indices().peekable();
-    while let Some((i, ch)) = chars.next() {
-        if ch != '&' {
-            out.push(ch);
-            continue;
-        }
-        let rest = &input[i + 1..];
-        let Some(semi) = rest.find(';') else {
-            return Err(Error::Other("unterminated XML entity".into()));
-        };
-        let entity = &rest[..semi];
-        match entity {
-            "amp" => out.push('&'),
-            "lt" => out.push('<'),
-            "gt" => out.push('>'),
-            "quot" => out.push('"'),
-            "apos" => out.push('\''),
-            s if s.starts_with("#x") || s.starts_with("#X") => {
-                let code = u32::from_str_radix(&s[2..], 16)
-                    .map_err(|_| Error::Other(format!("invalid hex entity &{s};").into()))?;
-                let c = char::from_u32(code).ok_or_else(|| {
-                    Error::Other(format!("invalid Unicode codepoint &{s};").into())
+    let mut stack: Vec<(String, Vec<(String, String)>, Vec<XmlNode>)> = Vec::new();
+    let mut root: Vec<XmlNode> = Vec::new();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(start)) => {
+                let tag = std::str::from_utf8(start.name().as_ref())
+                    .map_err(|e| Error::Other(format!("invalid UTF-8 in tag name: {e}").into()))?
+                    .to_owned();
+                let attrs = read_attrs(&start)?;
+                stack.push((tag, attrs, Vec::new()));
+            }
+            Ok(Event::Empty(start)) => {
+                let tag = std::str::from_utf8(start.name().as_ref())
+                    .map_err(|e| Error::Other(format!("invalid UTF-8 in tag name: {e}").into()))?
+                    .to_owned();
+                let attrs = read_attrs(&start)?;
+                let node = XmlNode::Element {
+                    tag,
+                    attrs,
+                    children: Vec::new(),
+                };
+                if let Some(parent) = stack.last_mut() {
+                    parent.2.push(node);
+                } else {
+                    root.push(node);
+                }
+            }
+            Ok(Event::End(end)) => {
+                let close_name = end.name();
+                let close = std::str::from_utf8(close_name.as_ref()).map_err(|e| {
+                    Error::Other(format!("invalid UTF-8 in closing tag: {e}").into())
                 })?;
-                out.push(c);
+                let Some((tag, attrs, children)) = stack.pop() else {
+                    return Err(Error::Other(
+                        format!("unexpected closing tag </{close}>").into(),
+                    ));
+                };
+                if tag != close {
+                    return Err(Error::Other(
+                        format!("mismatched closing tag: expected </{tag}>, found </{close}>")
+                            .into(),
+                    ));
+                }
+                let node = XmlNode::Element {
+                    tag,
+                    attrs,
+                    children,
+                };
+                if let Some(parent) = stack.last_mut() {
+                    parent.2.push(node);
+                } else {
+                    root.push(node);
+                }
             }
-            s if s.starts_with('#') => {
-                let code: u32 = s[1..]
-                    .parse()
-                    .map_err(|_| Error::Other(format!("invalid numeric entity &{s};").into()))?;
-                let c = char::from_u32(code).ok_or_else(|| {
-                    Error::Other(format!("invalid Unicode codepoint &{s};").into())
-                })?;
-                out.push(c);
+            Ok(Event::Text(text)) => {
+                let s = text
+                    .unescape()
+                    .map_err(|e| Error::Other(format!("invalid XML text/entity: {e}").into()))?
+                    .into_owned();
+                let target = stack.last_mut().map_or(&mut root, |p| &mut p.2);
+                push_text(target, s);
             }
-            other => {
-                return Err(Error::Other(format!("unknown XML entity &{other};").into()));
+            Ok(Event::CData(cdata)) => {
+                let s = std::str::from_utf8(cdata.as_ref())
+                    .map_err(|e| Error::Other(format!("invalid UTF-8 in CDATA: {e}").into()))?
+                    .to_owned();
+                let target = stack.last_mut().map_or(&mut root, |p| &mut p.2);
+                push_text(target, s);
             }
-        }
-        // Advance iterator past `entity;`
-        let target = i + 1 + semi;
-        while let Some(&(next_i, _)) = chars.peek() {
-            if next_i <= target {
-                chars.next();
-            } else {
-                break;
-            }
+            Ok(Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_)) => {}
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(Error::Other(format!("XML parse error: {e}").into())),
         }
     }
-    Ok(out)
+
+    if let Some((tag, _, _)) = stack.pop() {
+        return Err(Error::Other(format!("unclosed tag <{tag}>").into()));
+    }
+
+    Ok(root)
 }
 
 /// Coerce an XML string attribute value using the schema attribute's default type when available,
@@ -296,6 +192,13 @@ pub fn parse_inline_nodes(schema: &Schema, xml: &str, trim: bool) -> Result<Vec<
     let mut out = Vec::new();
     let marks = Vec::new();
     collect_inline(schema, &ast, &marks, &mut out)?;
+    Ok(out)
+}
+
+/// Build inline ProseMirror nodes from already-parsed XML children.
+pub fn collect_inline_from_xml(schema: &Schema, nodes: &[XmlNode]) -> Result<Vec<Node<'static>>> {
+    let mut out = Vec::new();
+    collect_inline(schema, nodes, &[], &mut out)?;
     Ok(out)
 }
 

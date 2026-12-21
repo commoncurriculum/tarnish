@@ -1,0 +1,119 @@
+//! Conformance suite generated directly from `commoncurriculum/articulated-ops` (the TypeScript
+//! reference implementation). Locks `tarnish-articulated` to 1:1 parity on:
+//! - `to_xml` (defaults, JSON attrs, escaping, mark coalescing across inline nodes, leaf blocks)
+//! - All 7 `Xml.edit` ops (`replace`, `mark`, `set`, `insert`, `delete`, `split`, `join`, `rewrite`)
+//! - Refusal cases
+//! - Cross-replay of TypeScript-generated updates in Rust (`apply_updates_atomic`)
+
+use tarnish::{Node, Schema, SchemaSpec, Value, json};
+use tarnish_articulated::{
+    ApplyResult, EditResult, IdList, XmlOptions, apply_updates_atomic, to_xml, updates_from_edit,
+};
+
+const FIXTURE: &str = include_str!("fixtures/conformance.json");
+
+fn load_fixture() -> Value {
+    json::from_str(FIXTURE).expect("valid conformance.json")
+}
+
+fn load_schema(fixture: &Value) -> Schema {
+    let spec = SchemaSpec::from_json(&fixture["schema"]).expect("schema spec");
+    Schema::new(spec).expect("schema")
+}
+
+#[test]
+fn xml_conformance_matches_articulated_ops_byte_for_byte() {
+    let fixture = load_fixture();
+    let schema = load_schema(&fixture);
+    let cases = fixture["xml_cases"].as_array().expect("xml_cases");
+    assert!(!cases.is_empty());
+
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let doc = Node::from_json(&schema, &case["doc"]).expect(name);
+        let ids = IdList::from_compact_json_str(case["state"].as_str().unwrap()).expect(name);
+        let expected = case["expected_xml"].as_str().unwrap();
+        let actual = to_xml(&doc, &ids, &XmlOptions::default()).expect(name);
+        assert_eq!(actual, expected, "XML mismatch in case `{name}`");
+    }
+}
+
+#[test]
+fn edit_and_replay_conformance_matches_articulated_ops() {
+    let fixture = load_fixture();
+    let schema = load_schema(&fixture);
+    let cases = fixture["edit_cases"].as_array().expect("edit_cases");
+    assert!(!cases.is_empty());
+
+    let mut failures = Vec::new();
+
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let doc = Node::from_json(&schema, &case["doc"]).expect(name);
+        let ids = IdList::from_compact_json_str(case["state"].as_str().unwrap()).expect(name);
+        let edit = &case["edit"];
+        let expect_refused = case["expect_refused"].as_bool().unwrap_or(false);
+
+        if expect_refused {
+            match updates_from_edit(doc, ids, edit, "rs") {
+                EditResult::Refused { .. } => {}
+                EditResult::Ok { updates, .. } => {
+                    failures.push(format!(
+                        "[{name}] expected Refused, got {} updates",
+                        updates.len()
+                    ));
+                }
+            }
+            continue;
+        }
+
+        let expected_doc = &case["expected_doc"];
+
+        // 1. Cross-replay TS-generated updates through Rust's apply_updates_atomic
+        let ts_updates = case["ts_updates"].as_array().unwrap();
+        match apply_updates_atomic(ts_updates, doc.clone(), ids.clone(), true) {
+            ApplyResult::Ok { doc: after, .. } => {
+                let actual_doc = after.to_json().to_value();
+                if &actual_doc != expected_doc {
+                    failures.push(format!(
+                        "[{name}] TS-update cross-replay doc mismatch:\n  actual:   {actual_doc}\n  expected: {expected_doc}"
+                    ));
+                }
+            }
+            ApplyResult::Conflict { reason } => {
+                failures.push(format!(
+                    "[{name}] TS-update cross-replay conflicted: {reason}"
+                ));
+            }
+        }
+
+        // 2. Run Rust's updates_from_edit and replay Rust's own updates
+        match updates_from_edit(doc.clone(), ids.clone(), edit, "rs") {
+            EditResult::Refused { reason } => {
+                failures.push(format!("[{name}] Rust updates_from_edit refused: {reason}"));
+            }
+            EditResult::Ok { updates, .. } => {
+                match apply_updates_atomic(&updates, doc, ids, true) {
+                    ApplyResult::Ok { doc: after, .. } => {
+                        let actual_doc = after.to_json().to_value();
+                        if &actual_doc != expected_doc {
+                            failures.push(format!(
+                                "[{name}] Rust edit+replay doc mismatch:\n  actual:   {actual_doc}\n  expected: {expected_doc}"
+                            ));
+                        }
+                    }
+                    ApplyResult::Conflict { reason } => {
+                        failures.push(format!("[{name}] Rust self-replay conflicted: {reason}"));
+                    }
+                }
+            }
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "Conformance failures ({}):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
