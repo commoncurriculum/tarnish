@@ -1,19 +1,132 @@
-//! Compact articulated `IdList` decoder with O(log R) position lookup.
+//! Full compact articulated `IdList` implementation: load, query, mutate (delete/insert),
+//! and `saveCompact`, matching the `articulated` npm package's exact wire format.
 
 use std::collections::HashMap;
 
 use tarnish::{Error, Result, Value, json};
 
+/// A single character/position identifier (`{ bunchId, counter }`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ElementId {
+    pub bunch_id: String,
+    pub counter: u64,
+}
+
+impl ElementId {
+    pub fn new(bunch_id: impl Into<String>, counter: u64) -> Self {
+        ElementId {
+            bunch_id: bunch_id.into(),
+            counter,
+        }
+    }
+
+    pub fn from_json(val: &Value) -> Result<Self> {
+        let obj = val
+            .as_object()
+            .ok_or_else(|| Error::Type("ElementId must be an object".into()))?;
+        let bunch_id = obj
+            .get("bunchId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Type("ElementId missing bunchId".into()))?;
+        let counter =
+            obj.get("counter")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| Error::Type("ElementId missing counter".into()))? as u64;
+        Ok(ElementId {
+            bunch_id: bunch_id.to_owned(),
+            counter,
+        })
+    }
+
+    pub fn to_json(&self) -> Value {
+        json::json!({
+            "bunchId": self.bunch_id.as_str(),
+            "counter": self.counter as i64
+        })
+    }
+
+    pub fn format(&self) -> String {
+        format!("{}:{}", self.bunch_id, self.counter)
+    }
+
+    pub fn parse(raw: &str) -> Result<Self> {
+        let Some(colon) = raw.rfind(':') else {
+            return Err(Error::Other(
+                format!("\"{raw}\" is not a block id; copy ids exactly as the document shows them")
+                    .into(),
+            ));
+        };
+        let bunch_id = &raw[..colon];
+        let digits = &raw[colon + 1..];
+        if bunch_id.is_empty()
+            || digits.is_empty()
+            || (digits.len() > 1 && digits.starts_with('0'))
+            || !digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(Error::Other(
+                format!("\"{raw}\" is not a block id; copy ids exactly as the document shows them")
+                    .into(),
+            ));
+        }
+        let counter: u64 = digits.parse().map_err(|_| {
+            Error::Other(
+                format!("\"{raw}\" is not a block id; copy ids exactly as the document shows them")
+                    .into(),
+            )
+        })?;
+        Ok(ElementId {
+            bunch_id: bunch_id.to_owned(),
+            counter,
+        })
+    }
+}
+
+/// Bias when looking up a potentially-deleted `ElementId` via `index_of`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bias {
+    /// Return `None` if the element is deleted or unknown.
+    None,
+    /// Return the index of the nearest present element to the left (or `-1` -> `None`).
+    Left,
+    /// Return the index of the nearest present element to the right (or `len`).
+    Right,
+}
+
+/// Cursor binding direction matching `articulated`'s `"left"` / `"right"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bind {
+    Left,
+    Right,
+}
+
 #[derive(Clone, Debug)]
 struct Run {
-    /// Exclusive end position in the present-elements sequence.
-    end_pos: usize,
     bunch_id: String,
     start_counter: u64,
     count: usize,
+    is_deleted: bool,
+    /// Cumulative present count after this run (enables O(log R) `at(pos)`).
+    present_end: usize,
 }
 
-/// Decoded present-only runs of an articulated `IdList`.
+impl Run {
+    fn present_count(&self) -> usize {
+        if self.is_deleted { 0 } else { self.count }
+    }
+
+    fn contains(&self, id: &ElementId) -> Option<usize> {
+        if self.bunch_id == id.bunch_id
+            && id.counter >= self.start_counter
+            && id.counter < self.start_counter + self.count as u64
+        {
+            Some((id.counter - self.start_counter) as usize)
+        } else {
+            None
+        }
+    }
+}
+
+/// Decoded articulated `IdList` storing both present and deleted runs.
 #[derive(Clone, Debug)]
 pub struct IdList {
     runs: Vec<Run>,
@@ -21,14 +134,12 @@ pub struct IdList {
 }
 
 impl IdList {
-    /// Decode a JSON-encoded `CompactSavedIdList` string (`articulatedState`).
     pub fn from_compact_json_str(raw: &str) -> Result<Self> {
         let val = json::from_str(raw)
             .map_err(|_| Error::Other("invalid articulatedState JSON".into()))?;
         Self::from_compact_value(&val)
     }
 
-    /// Decode a `CompactSavedIdList` JSON value.
     pub fn from_compact_value(val: &Value) -> Result<Self> {
         let obj = val
             .as_object()
@@ -61,7 +172,7 @@ impl IdList {
         let mut exc_i: usize = 0;
         let mut next_exc: Option<usize> =
             deltas.first().and_then(Value::as_f64).map(|n| n as usize);
-        let mut pos: usize = 0;
+        let mut present_pos: usize = 0;
 
         for i in 0..bunch_ids.len() {
             let bunch_id = bunch_ids[i]
@@ -72,6 +183,7 @@ impl IdList {
                 .ok_or_else(|| Error::Type("signedCount must be a number".into()))?
                 as i64;
             let count = signed.unsigned_abs() as usize;
+            let is_deleted = signed < 0;
 
             let start_counter = if next_exc == Some(i) {
                 let sc = values
@@ -93,18 +205,64 @@ impl IdList {
 
             inferred.insert(bunch_id, start_counter + count as u64);
 
-            if signed > 0 && count > 0 {
-                pos += count;
+            if count > 0 {
+                if !is_deleted {
+                    present_pos += count;
+                }
                 runs.push(Run {
-                    end_pos: pos,
                     bunch_id: bunch_id.to_owned(),
                     start_counter,
                     count,
+                    is_deleted,
+                    present_end: present_pos,
                 });
             }
         }
 
-        Ok(IdList { runs, len: pos })
+        Ok(IdList {
+            runs,
+            len: present_pos,
+        })
+    }
+
+    /// Encode back to `CompactSavedIdList` JSON value (exact inverse of `from_compact_value`).
+    pub fn save_compact(&self) -> Value {
+        let mut bunch_ids: Vec<Value> = Vec::with_capacity(self.runs.len());
+        let mut signed_counts: Vec<Value> = Vec::with_capacity(self.runs.len());
+        let mut deltas: Vec<Value> = Vec::new();
+        let mut values: Vec<Value> = Vec::new();
+        let mut inferred: HashMap<&str, u64> = HashMap::new();
+        let mut prev_exc: usize = 0;
+
+        for (i, run) in self.runs.iter().enumerate() {
+            bunch_ids.push(Value::String(run.bunch_id.as_str().into()));
+            let sc = if run.is_deleted {
+                -(run.count as i64)
+            } else {
+                run.count as i64
+            };
+            signed_counts.push(Value::Number(sc.into()));
+
+            let expected = *inferred.get(run.bunch_id.as_str()).unwrap_or(&0);
+            if run.start_counter != expected {
+                let delta = if deltas.is_empty() { i } else { i - prev_exc };
+                deltas.push(Value::Number((delta as i64).into()));
+                values.push(Value::Number((run.start_counter as i64).into()));
+                prev_exc = i;
+            }
+            inferred.insert(run.bunch_id.as_str(), run.start_counter + run.count as u64);
+        }
+
+        json::json!({
+            "bunchIds": bunch_ids,
+            "signedCounts": signed_counts,
+            "startCounterDeltas": deltas,
+            "startCounterValues": values
+        })
+    }
+
+    pub fn save_compact_json_string(&self) -> String {
+        json::to_string(&self.save_compact())
     }
 
     pub fn len(&self) -> usize {
@@ -122,10 +280,327 @@ impl IdList {
                 format!("IdList position {pos} out of bounds (len {})", self.len).into(),
             ));
         }
-        let idx = self.runs.partition_point(|r| r.end_pos <= pos);
+        let idx = self.runs.partition_point(|r| r.present_end <= pos);
         let run = &self.runs[idx];
-        let run_start = run.end_pos - run.count;
+        let run_start = run.present_end - run.count;
         let offset = (pos - run_start) as u64;
         Ok((run.bunch_id.as_str(), run.start_counter + offset))
+    }
+
+    pub fn at_id(&self, pos: usize) -> Result<ElementId> {
+        let (b, c) = self.at(pos)?;
+        Ok(ElementId::new(b, c))
+    }
+
+    /// Whether `id` is currently present (not deleted) in the list.
+    pub fn has(&self, id: &ElementId) -> bool {
+        self.runs
+            .iter()
+            .any(|r| !r.is_deleted && r.contains(id).is_some())
+    }
+
+    /// Index of `id` in the present elements list, matching `articulated`'s `indexOf(id, bias)`.
+    pub fn index_of(&self, id: &ElementId, bias: Bias) -> Option<isize> {
+        for run in &self.runs {
+            if let Some(off) = run.contains(id) {
+                let run_present_start = run.present_end - run.present_count();
+                if !run.is_deleted {
+                    return Some((run_present_start + off) as isize);
+                }
+                return match bias {
+                    Bias::None => None,
+                    Bias::Left => Some(run_present_start as isize - 1),
+                    Bias::Right => Some(run_present_start as isize),
+                };
+            }
+        }
+        None
+    }
+
+    /// Cursor index matching `articulated`'s `cursorIndex(cursor, bind)`.
+    pub fn cursor_index(&self, id: Option<&ElementId>, bind: Bind) -> Result<usize> {
+        match (id, bind) {
+            (None, Bind::Left) => Ok(0),
+            (None, Bind::Right) => Ok(self.len),
+            (Some(el), Bind::Left) => {
+                // Immediately after `el`: indexOf(el, "left") + 1
+                let idx = self.index_of(el, Bias::Left).ok_or_else(|| {
+                    Error::Range(format!("cursor id {} not known in IdList", el.format()).into())
+                })?;
+                Ok((idx + 1) as usize)
+            }
+            (Some(el), Bind::Right) => {
+                // Immediately before `el`: indexOf(el, "right")
+                let idx = self.index_of(el, Bias::Right).ok_or_else(|| {
+                    Error::Range(format!("cursor id {} not known in IdList", el.format()).into())
+                })?;
+                Ok(idx as usize)
+            }
+        }
+    }
+
+    /// Cursor at present index `index`, matching `articulated`'s `cursorAt(index, bind)`.
+    pub fn cursor_at(&self, index: usize, bind: Bind) -> Result<Option<ElementId>> {
+        match bind {
+            Bind::Left => {
+                if index == 0 {
+                    Ok(None)
+                } else {
+                    Ok(Some(self.at_id(index - 1)?))
+                }
+            }
+            Bind::Right => {
+                if index == self.len {
+                    Ok(None)
+                } else {
+                    Ok(Some(self.at_id(index)?))
+                }
+            }
+        }
+    }
+
+    /// Mark present positions `[from, to)` as deleted.
+    pub fn delete_range(&mut self, from: usize, to: usize) -> Result<()> {
+        if from > to || to > self.len {
+            return Err(Error::Range(
+                format!(
+                    "delete_range({from}, {to}) out of bounds (len {})",
+                    self.len
+                )
+                .into(),
+            ));
+        }
+        if from == to {
+            return Ok(());
+        }
+
+        let mut next_runs = Vec::with_capacity(self.runs.len() + 2);
+        for run in self.runs.drain(..) {
+            if run.is_deleted {
+                next_runs.push(run);
+                continue;
+            }
+            let r_start = run.present_end - run.count;
+            let r_end = run.present_end;
+            if r_end <= from || r_start >= to {
+                next_runs.push(run);
+                continue;
+            }
+            // Prefix kept before `from`
+            if r_start < from {
+                let keep = from - r_start;
+                next_runs.push(Run {
+                    bunch_id: run.bunch_id.clone(),
+                    start_counter: run.start_counter,
+                    count: keep,
+                    is_deleted: false,
+                    present_end: 0,
+                });
+            }
+            // Middle deleted `[del_start, del_end)`
+            let del_start = r_start.max(from);
+            let del_end = r_end.min(to);
+            next_runs.push(Run {
+                bunch_id: run.bunch_id.clone(),
+                start_counter: run.start_counter + (del_start - r_start) as u64,
+                count: del_end - del_start,
+                is_deleted: true,
+                present_end: 0,
+            });
+            // Suffix kept after `to`
+            if r_end > to {
+                let keep = r_end - to;
+                next_runs.push(Run {
+                    bunch_id: run.bunch_id,
+                    start_counter: run.start_counter + (to - r_start) as u64,
+                    count: keep,
+                    is_deleted: false,
+                    present_end: 0,
+                });
+            }
+        }
+        self.runs = next_runs;
+        self.rebuild_index();
+        Ok(())
+    }
+
+    /// Insert `count` present ids starting at `new_id` immediately after `relative_id`
+    /// (or at the start of the list if `relative_id` is `None`).
+    pub fn insert_after(
+        &mut self,
+        relative_id: Option<&ElementId>,
+        new_id: ElementId,
+        count: usize,
+    ) -> Result<()> {
+        if count == 0 {
+            return Ok(());
+        }
+        let new_run = Run {
+            bunch_id: new_id.bunch_id,
+            start_counter: new_id.counter,
+            count,
+            is_deleted: false,
+            present_end: 0,
+        };
+        let Some(rel) = relative_id else {
+            self.runs.insert(0, new_run);
+            self.rebuild_index();
+            return Ok(());
+        };
+        for i in 0..self.runs.len() {
+            if let Some(off) = self.runs[i].contains(rel) {
+                let run = &self.runs[i];
+                if off + 1 == run.count {
+                    self.runs.insert(i + 1, new_run);
+                } else {
+                    let right_count = run.count - (off + 1);
+                    let right = Run {
+                        bunch_id: run.bunch_id.clone(),
+                        start_counter: run.start_counter + (off + 1) as u64,
+                        count: right_count,
+                        is_deleted: run.is_deleted,
+                        present_end: 0,
+                    };
+                    self.runs[i].count = off + 1;
+                    self.runs.insert(i + 1, right);
+                    self.runs.insert(i + 1, new_run);
+                }
+                self.rebuild_index();
+                return Ok(());
+            }
+        }
+        Err(Error::Range(
+            format!("insert_after anchor {} not found in IdList", rel.format()).into(),
+        ))
+    }
+
+    /// Insert `count` present ids starting at `new_id` immediately before `relative_id`
+    /// (or at the end of the list if `relative_id` is `None`).
+    pub fn insert_before(
+        &mut self,
+        relative_id: Option<&ElementId>,
+        new_id: ElementId,
+        count: usize,
+    ) -> Result<()> {
+        if count == 0 {
+            return Ok(());
+        }
+        let new_run = Run {
+            bunch_id: new_id.bunch_id,
+            start_counter: new_id.counter,
+            count,
+            is_deleted: false,
+            present_end: 0,
+        };
+        let Some(rel) = relative_id else {
+            self.runs.push(new_run);
+            self.rebuild_index();
+            return Ok(());
+        };
+        for i in 0..self.runs.len() {
+            if let Some(off) = self.runs[i].contains(rel) {
+                if off == 0 {
+                    self.runs.insert(i, new_run);
+                } else {
+                    let run = &self.runs[i];
+                    let right_count = run.count - off;
+                    let right = Run {
+                        bunch_id: run.bunch_id.clone(),
+                        start_counter: run.start_counter + off as u64,
+                        count: right_count,
+                        is_deleted: run.is_deleted,
+                        present_end: 0,
+                    };
+                    self.runs[i].count = off;
+                    self.runs.insert(i + 1, right);
+                    self.runs.insert(i + 1, new_run);
+                }
+                self.rebuild_index();
+                return Ok(());
+            }
+        }
+        Err(Error::Range(
+            format!("insert_before anchor {} not found in IdList", rel.format()).into(),
+        ))
+    }
+
+    fn rebuild_index(&mut self) {
+        // Coalesce adjacent contiguous runs with same bunch_id and is_deleted.
+        let mut merged: Vec<Run> = Vec::with_capacity(self.runs.len());
+        let mut present_pos = 0usize;
+        for mut run in self.runs.drain(..) {
+            if run.count == 0 {
+                continue;
+            }
+            if let Some(last) = merged.last_mut()
+                && last.bunch_id == run.bunch_id
+                && last.is_deleted == run.is_deleted
+                && last.start_counter + last.count as u64 == run.start_counter
+            {
+                last.count += run.count;
+                if !run.is_deleted {
+                    present_pos += run.count;
+                    last.present_end = present_pos;
+                }
+                continue;
+            }
+            if !run.is_deleted {
+                present_pos += run.count;
+            }
+            run.present_end = present_pos;
+            merged.push(run);
+        }
+        self.runs = merged;
+        self.len = present_pos;
+    }
+}
+
+/// Generates fresh `ElementId`s with a unique bunch prefix per session.
+pub struct ElementIdGenerator {
+    prefix: String,
+    bunch_counter: u64,
+}
+
+impl ElementIdGenerator {
+    pub fn new(prefix: impl Into<String>) -> Self {
+        ElementIdGenerator {
+            prefix: prefix.into(),
+            bunch_counter: 0,
+        }
+    }
+
+    pub fn next_id(&mut self) -> ElementId {
+        let bunch_id = format!("{}.{}", self.prefix, self.bunch_counter);
+        self.bunch_counter += 1;
+        ElementId::new(bunch_id, 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_delete_insert_and_save_compact() {
+        let initial = r#"{"bunchIds":["base.0"],"signedCounts":[58],"startCounterDeltas":[],"startCounterValues":[]}"#;
+        let mut ids = IdList::from_compact_json_str(initial).unwrap();
+        assert_eq!(ids.len(), 58);
+        assert_eq!(ids.at(0).unwrap(), ("base.0", 0));
+        assert_eq!(ids.at(57).unwrap(), ("base.0", 57));
+
+        let head = ids.at_id(35).unwrap();
+        ids.delete_range(27, 36).unwrap();
+        assert_eq!(ids.len(), 49);
+        ids.insert_after(Some(&head), ElementId::new("edit.0", 0), 10)
+            .unwrap();
+        assert_eq!(ids.len(), 59);
+
+        let saved = ids.save_compact_json_string();
+        let reloaded = IdList::from_compact_json_str(&saved).unwrap();
+        assert_eq!(reloaded.len(), 59);
+        assert_eq!(reloaded.at(26).unwrap(), ("base.0", 26));
+        assert_eq!(reloaded.at(27).unwrap(), ("edit.0", 0));
+        assert_eq!(reloaded.at(36).unwrap(), ("edit.0", 9));
+        assert_eq!(reloaded.at(37).unwrap(), ("base.0", 36));
     }
 }

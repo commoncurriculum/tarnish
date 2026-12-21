@@ -150,6 +150,38 @@ defmodule Tarnish.NIF do
       @doc false
       def articulated_to_xml_batch(_schema, _items, _managed_attrs),
         do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_updates_from_edit(_schema, _doc, _state, _edit, _prefix),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_updates_from_edit_dirty(_schema, _doc, _state, _edit, _prefix),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_updates_from_edit_batch(_schema, _items),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_apply_updates(_schema, _doc, _state, _updates, _require_anchor),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_apply_updates_dirty(_schema, _doc, _state, _updates, _require_anchor),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_apply_updates_batch(_schema, _items, _require_anchor),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_apply_updates_with_html(_html, _doc, _state, _updates, _require_anchor),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_apply_updates_with_html_batch(_html, _items, _require_anchor),
+        do: :erlang.nif_error(:nif_not_loaded)
     end
   end
 end

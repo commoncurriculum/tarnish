@@ -157,4 +157,60 @@ defmodule Tarnish.RuntimeTest do
       assert batch == List.duplicate({:ok, "<h2>Hello</h2><p><strong>World</strong></p>"}, 8)
     end
   end
+
+  test "Tarnish.Articulated runs full cold read -> edit -> apply -> HTML loop in pure Rust" do
+    engine = Tarnish.Html.compile!(@sample_spec)
+    schema = Tarnish.Html.schema(engine)
+
+    doc = %{
+      "type" => "doc",
+      "content" => [
+        %{
+          "type" => "heading",
+          "attrs" => %{"level" => 2},
+          "content" => [%{"type" => "text", "text" => "Intro"}]
+        },
+        %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "Read carefully."}]}
+      ]
+    }
+
+    state =
+      Jason.encode!(%{
+        bunchIds: ["base.0"],
+        signedCounts: [24],
+        startCounterDeltas: [],
+        startCounterValues: []
+      })
+
+    assert {:ok, xml} = Tarnish.Articulated.to_xml(schema, doc, state)
+    assert xml =~ ~s(<paragraph id="base.0:7">Read carefully.</paragraph>)
+
+    edit = %{
+      "op" => "replace",
+      "in" => "base.0:7",
+      "find" => "carefully",
+      "content" => "thoroughly"
+    }
+
+    assert {:ok, %{"updates" => updates, "newIds" => []}} =
+             Tarnish.Articulated.updates_from_edit(schema, doc, state, edit, "test0")
+
+    assert length(updates) == 1
+
+    assert {:ok,
+            %{
+              "proseMirror" => %{"json" => after_doc, "articulatedState" => after_state},
+              "html" => html
+            }} = Tarnish.Articulated.apply_updates_with_html(engine, doc, state, updates)
+
+    assert html == "<h2>Intro</h2><p>Read thoroughly.</p>"
+
+    assert {:ok, %{"conflict" => _}} =
+             Tarnish.Articulated.apply_updates(schema, after_doc, after_state, updates)
+
+    bad_edit = %{"op" => "replace", "in" => "base.0:7", "find" => "missing", "content" => "x"}
+
+    assert {:ok, %{"refused" => _}} =
+             Tarnish.Articulated.updates_from_edit(schema, doc, state, bad_edit, "test0")
+  end
 end
