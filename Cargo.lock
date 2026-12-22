@@ -1907,6 +1907,8 @@ name = "tarnish-articulated"
 version = "0.1.0"
 dependencies = [
  "quick-xml",
+ "regress",
+ "rustc-hash",
  "tarnish",
 ]
 
@@ -1997,6 +1999,7 @@ version = "0.1.0"
 dependencies = [
  "mimalloc",
  "rayon",
+ "rustc-hash",
  "rustler",
  "tarnish",
  "tarnish-articulated",

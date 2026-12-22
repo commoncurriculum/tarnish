@@ -22,7 +22,7 @@ const LOOK_AHEAD: usize = 32;
 pub struct TooBig;
 
 /// What the map a document's JSON shares is to the document `read` paired with it.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Base {
     /// The map `read` was read from, whose parts are what `toJSON` writes for the nodes read from
     /// them, unless their reading flagged them.

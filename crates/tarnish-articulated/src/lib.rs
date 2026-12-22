@@ -3,18 +3,22 @@
 
 #![forbid(unsafe_code)]
 
+pub mod attr_schema;
 pub mod edit;
 pub mod find;
 pub mod generate;
 pub mod id_list;
+pub mod object_id;
 pub mod replay;
-pub mod rewrite;
-pub mod word_diff;
+mod rewrite;
+mod word_diff;
 pub mod xml;
 pub mod xml_parse;
 
-pub use edit::{EditResult, updates_from_edit};
-pub use generate::generate_updates;
+pub use attr_schema::{AttrSchemas, CompiledSchema, TypeKind};
+pub use edit::{EditOptions, EditResult, updates_from_edit};
+pub use generate::{GeneratedUpdates, generate_updates};
 pub use id_list::{Bias, Bind, ElementId, ElementIdGenerator, IdList};
-pub use replay::{ApplyResult, apply_updates_atomic};
+pub use object_id::{generate_object_id, is_object_id};
+pub use replay::{AnchorPolicy, ApplyOptions, ApplyResult, TargetsPolicy, apply_updates_atomic};
 pub use xml::{XmlOptions, to_xml};

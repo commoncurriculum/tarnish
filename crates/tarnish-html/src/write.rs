@@ -78,6 +78,12 @@ impl HtmlWriter {
         self.out
     }
 
+    /// Append pre-formatted HTML directly to the current output sink (used for AST-level
+    /// trailing-break injection and joined flat-list output).
+    pub(crate) fn write_raw_html(&mut self, html: &str) {
+        self.sink().push_str(html);
+    }
+
     /// Whether a spec has gone through the writer's DOM rather than been written directly.
     pub fn rendered_in_dom(&self) -> bool {
         self.dom.is_some()

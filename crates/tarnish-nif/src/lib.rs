@@ -29,8 +29,8 @@ mod prosemirror;
 mod share;
 mod term;
 mod view;
-mod xml_direct;
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use rustler::{Encoder, Env, Term};
@@ -41,6 +41,27 @@ mod atoms {
     rustler::atoms! {
         dirty,
     }
+}
+
+/// Bounded worker pool shared by batch NIFs so parallel work obeys the thread count passed to
+/// [`load`] instead of oversubscribing Rayon's global pool.
+static BATCH_POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+
+pub(crate) fn batch_pool() -> &'static rayon::ThreadPool {
+    BATCH_POOL.get_or_init(|| {
+        let fallback = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(1, 4))
+            .unwrap_or(2);
+        build_batch_pool(fallback)
+    })
+}
+
+fn build_batch_pool(threads: usize) -> rayon::ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .thread_name(|index| format!("tarnish-batch-{index}"))
+        .build()
+        .expect("tarnish batch thread pool starts")
 }
 
 /// What a call may take on: its terms' weight, as [`term::Reader`] weighs them, and its time,
@@ -97,6 +118,7 @@ pub fn load(_env: Env, info: Term, conversions: Option<&'static dyn Conversions>
             Err(_) => return false,
         },
     };
+    let _ = BATCH_POOL.set(build_batch_pool(threads));
     if let Some(conversions) = conversions {
         convert::serve(conversions, threads);
     }

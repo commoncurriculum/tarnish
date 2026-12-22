@@ -7,7 +7,8 @@
 
 use tarnish::{Node, Schema, SchemaSpec, Value, json};
 use tarnish_articulated::{
-    ApplyResult, EditResult, IdList, XmlOptions, apply_updates_atomic, to_xml, updates_from_edit,
+    AnchorPolicy, ApplyOptions, ApplyResult, EditOptions, EditResult, IdList, TargetsPolicy,
+    XmlOptions, apply_updates_atomic, to_xml, updates_from_edit,
 };
 
 const FIXTURE: &str = include_str!("fixtures/conformance.json");
@@ -29,10 +30,11 @@ fn xml_conformance_matches_articulated_ops_byte_for_byte() {
     assert!(!cases.is_empty());
 
     for case in cases {
-        let name = case["name"].as_str().unwrap();
+        let name = case["name"].as_str().expect("case name");
         let doc = Node::from_json(&schema, &case["doc"]).expect(name);
-        let ids = IdList::from_compact_json_str(case["state"].as_str().unwrap()).expect(name);
-        let expected = case["expected_xml"].as_str().unwrap();
+        let ids =
+            IdList::from_compact_json_str(case["state"].as_str().expect("state")).expect(name);
+        let expected = case["expected_xml"].as_str().expect("expected_xml");
         let actual = to_xml(&doc, &ids, &XmlOptions::default()).expect(name);
         assert_eq!(actual, expected, "XML mismatch in case `{name}`");
     }
@@ -45,17 +47,23 @@ fn edit_and_replay_conformance_matches_articulated_ops() {
     let cases = fixture["edit_cases"].as_array().expect("edit_cases");
     assert!(!cases.is_empty());
 
+    let edit_opts = EditOptions::new();
+    let apply_opts = ApplyOptions::new()
+        .with_anchor(AnchorPolicy::Required)
+        .with_targets(TargetsPolicy::Optional);
+
     let mut failures = Vec::new();
 
     for case in cases {
-        let name = case["name"].as_str().unwrap();
+        let name = case["name"].as_str().expect("case name");
         let doc = Node::from_json(&schema, &case["doc"]).expect(name);
-        let ids = IdList::from_compact_json_str(case["state"].as_str().unwrap()).expect(name);
+        let ids =
+            IdList::from_compact_json_str(case["state"].as_str().expect("state")).expect(name);
         let edit = &case["edit"];
         let expect_refused = case["expect_refused"].as_bool().unwrap_or(false);
 
         if expect_refused {
-            match updates_from_edit(doc, ids, edit, "rs") {
+            match updates_from_edit(&doc, &ids, edit, "rs", &edit_opts) {
                 EditResult::Refused { .. } => {}
                 EditResult::Ok { updates, .. } => {
                     failures.push(format!(
@@ -63,6 +71,7 @@ fn edit_and_replay_conformance_matches_articulated_ops() {
                         updates.len()
                     ));
                 }
+                _ => {}
             }
             continue;
         }
@@ -70,8 +79,8 @@ fn edit_and_replay_conformance_matches_articulated_ops() {
         let expected_doc = &case["expected_doc"];
 
         // 1. Cross-replay TS-generated updates through Rust's apply_updates_atomic
-        let ts_updates = case["ts_updates"].as_array().unwrap();
-        match apply_updates_atomic(ts_updates, doc.clone(), ids.clone(), true) {
+        let ts_updates = case["ts_updates"].as_array().expect("ts_updates");
+        match apply_updates_atomic(ts_updates, &doc, &ids, &apply_opts) {
             ApplyResult::Ok { doc: after, .. } => {
                 let actual_doc = after.to_json().to_value();
                 if &actual_doc != expected_doc {
@@ -85,15 +94,16 @@ fn edit_and_replay_conformance_matches_articulated_ops() {
                     "[{name}] TS-update cross-replay conflicted: {reason}"
                 ));
             }
+            _ => {}
         }
 
         // 2. Run Rust's updates_from_edit and replay Rust's own updates
-        match updates_from_edit(doc.clone(), ids.clone(), edit, "rs") {
+        match updates_from_edit(&doc, &ids, edit, "rs", &edit_opts) {
             EditResult::Refused { reason } => {
                 failures.push(format!("[{name}] Rust updates_from_edit refused: {reason}"));
             }
             EditResult::Ok { updates, .. } => {
-                match apply_updates_atomic(&updates, doc, ids, true) {
+                match apply_updates_atomic(&updates, &doc, &ids, &apply_opts) {
                     ApplyResult::Ok { doc: after, .. } => {
                         let actual_doc = after.to_json().to_value();
                         if &actual_doc != expected_doc {
@@ -105,8 +115,10 @@ fn edit_and_replay_conformance_matches_articulated_ops() {
                     ApplyResult::Conflict { reason } => {
                         failures.push(format!("[{name}] Rust self-replay conflicted: {reason}"));
                     }
+                    _ => {}
                 }
             }
+            _ => {}
         }
     }
 
@@ -125,22 +137,33 @@ fn collab_conformance_matches_articulated_ops() {
     let cases = fixture["collab_cases"].as_array().expect("collab_cases");
     assert!(!cases.is_empty());
 
+    let edit_opts = EditOptions::new();
+
     for case in cases {
-        let name = case["name"].as_str().unwrap();
+        let name = case["name"].as_str().expect("case name");
         let doc = Node::from_json(&schema, &case["doc"]).expect(name);
-        let ids = IdList::from_compact_json_str(case["state"].as_str().unwrap()).expect(name);
-        let require_anchor = case["require_anchor"].as_bool().unwrap();
-        let expect_ok = case["expect_ok"].as_bool().unwrap();
+        let ids =
+            IdList::from_compact_json_str(case["state"].as_str().expect("state")).expect(name);
+        let require_anchor = case["require_anchor"].as_bool().expect("require_anchor");
+        let expect_ok = case["expect_ok"].as_bool().expect("expect_ok");
+
+        let apply_opts = ApplyOptions::new()
+            .with_anchor(if require_anchor {
+                AnchorPolicy::Required
+            } else {
+                AnchorPolicy::Optional
+            })
+            .with_targets(TargetsPolicy::Optional);
 
         let EditResult::Ok {
             updates: updates_a, ..
-        } = updates_from_edit(doc.clone(), ids.clone(), &case["edit_a"], "ra")
+        } = updates_from_edit(&doc, &ids, &case["edit_a"], "ra", &edit_opts)
         else {
             panic!("[{name}] edit_a refused");
         };
         let EditResult::Ok {
             updates: updates_b, ..
-        } = updates_from_edit(doc.clone(), ids.clone(), &case["edit_b"], "rb")
+        } = updates_from_edit(&doc, &ids, &case["edit_b"], "rb", &edit_opts)
         else {
             panic!("[{name}] edit_b refused");
         };
@@ -148,12 +171,11 @@ fn collab_conformance_matches_articulated_ops() {
         let ApplyResult::Ok {
             doc: doc_a,
             id_list: ids_a,
-        } = apply_updates_atomic(&updates_a, doc, ids, require_anchor)
+        } = apply_updates_atomic(&updates_a, &doc, &ids, &apply_opts)
         else {
             panic!("[{name}] apply edit_a conflicted");
         };
 
-        // Verify direct compact JSON round-trip invariant after edit A
         let roundtrip_ids =
             IdList::from_compact_json_str(&ids_a.save_compact_json_string()).expect(name);
         assert_eq!(
@@ -162,7 +184,7 @@ fn collab_conformance_matches_articulated_ops() {
             "[{name}] id_list len"
         );
 
-        match apply_updates_atomic(&updates_b, doc_a, roundtrip_ids, require_anchor) {
+        match apply_updates_atomic(&updates_b, &doc_a, &roundtrip_ids, &apply_opts) {
             ApplyResult::Ok {
                 doc: doc_ab,
                 id_list: ids_ab,
@@ -183,6 +205,7 @@ fn collab_conformance_matches_articulated_ops() {
                     "[{name}] expected merge ok, got conflict: {reason}"
                 );
             }
+            _ => {}
         }
     }
 }

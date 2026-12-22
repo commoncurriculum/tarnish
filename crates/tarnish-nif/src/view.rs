@@ -23,14 +23,20 @@ rustler::atoms! {
     ordered_object = "Elixir.Jason.OrderedObject",
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShareTracking {
+    Track,
+    Untracked,
+}
+
 /// What `read` makes of the term, read as JSON, while it weighs no more than `weight`. A node
 /// read from a map that isn't what `toJSON` writes for it is flagged.
-pub fn read<'a, T>(
+pub(crate) fn read<'a, T>(
     term: Term<'a>,
     weight: usize,
     read: impl FnOnce(Json<'a, '_>) -> T,
 ) -> Result<T, Unread> {
-    let reading = Reading::new(term, weight, true);
+    let reading = Reading::new(term, weight, ShareTracking::Track);
     let read = read(Json {
         term,
         reading: &reading,
@@ -39,12 +45,12 @@ pub fn read<'a, T>(
 }
 
 /// Like [`read`], without tracking per-node `Open` frames for `share::json` write-back.
-pub fn read_untracked<'a, T>(
+pub(crate) fn read_untracked<'a, T>(
     term: Term<'a>,
     weight: usize,
     read: impl FnOnce(Json<'a, '_>) -> T,
 ) -> Result<T, Unread> {
-    let reading = Reading::new(term, weight, false);
+    let reading = Reading::new(term, weight, ShareTracking::Untracked);
     let read = read(Json {
         term,
         reading: &reading,
@@ -55,12 +61,12 @@ pub fn read_untracked<'a, T>(
 /// [`read`], the term refused when any part of it isn't JSON, read or not, as Jason refuses to
 /// encode it. A read that fails, or that reads a map other than what `toJSON` writes, may leave
 /// parts unread, so the term is then read whole.
-pub fn read_whole<'a, T, E>(
+pub(crate) fn read_whole<'a, T, E>(
     term: Term<'a>,
     weight: usize,
     read: impl FnOnce(Json<'a, '_>) -> Result<T, E>,
 ) -> Result<Result<T, E>, Unread> {
-    let reading = Reading::new(term, weight, true);
+    let reading = Reading::new(term, weight, ShareTracking::Track);
     let json = Json {
         term,
         reading: &reading,
@@ -76,18 +82,18 @@ pub fn read_whole<'a, T, E>(
 /// `Jason.OrderedObject`s, lists, strings, atoms and numbers. A part Jason couldn't encode, and
 /// any map or list past the reading's limit, reads as `null`, the reading being over.
 #[derive(Clone, Copy)]
-pub struct Json<'a, 'r> {
+pub(crate) struct Json<'a, 'r> {
     term: Term<'a>,
     reading: &'r Reading<'a>,
 }
 
-pub struct Reading<'a> {
+pub(crate) struct Reading<'a> {
     refused: Cell<bool>,
     heavy: Cell<bool>,
     /// Whether the weight it may read is bounded, as a light call's is.
     bounded: bool,
     /// Whether to track `Open` frames for `share::json` write-back.
-    track_share: bool,
+    track_share: ShareTracking,
     /// The weight left to read.
     left: Cell<usize>,
     /// The maps being read as nodes and marks, innermost last.
@@ -163,7 +169,7 @@ struct GivenAttrs {
 }
 
 impl<'a> Reading<'a> {
-    fn new(term: Term<'a>, weight: usize, track_share: bool) -> Reading<'a> {
+    fn new(term: Term<'a>, weight: usize, track_share: ShareTracking) -> Reading<'a> {
         Reading {
             refused: Cell::new(false),
             heavy: Cell::new(false),
@@ -687,7 +693,7 @@ impl<'a> read::Json<'a> for Json<'a, '_> {
     }
 
     fn fields<const N: usize>(self, keys: [&'static str; N]) -> [Option<Self>; N] {
-        if !self.reading.track_share {
+        if self.reading.track_share != ShareTracking::Track {
             return self.find(keys).0;
         }
         let irregular = self.reading.irregular.get();
@@ -738,7 +744,7 @@ impl<'a> read::Json<'a> for Json<'a, '_> {
         match self.kind() {
             Kind::Object => {
                 let (values, given) = self.named(names);
-                if self.reading.track_share
+                if self.reading.track_share == ShareTracking::Track
                     && let Some(open) = self.reading.open.borrow_mut().last_mut()
                 {
                     open.attrs = Some(given);
@@ -752,7 +758,7 @@ impl<'a> read::Json<'a> for Json<'a, '_> {
 
     /// Flags the node when the map isn't what `toJSON` writes for it.
     fn read_node(self, node: &ReadNode) -> bool {
-        if !self.reading.track_share {
+        if self.reading.track_share != ShareTracking::Track {
             return false;
         }
         let regular = self.reading.close(
@@ -768,7 +774,7 @@ impl<'a> read::Json<'a> for Json<'a, '_> {
     }
 
     fn read_mark(self, mark: &ReadMark) {
-        if !self.reading.track_share {
+        if self.reading.track_share != ShareTracking::Track {
             return;
         }
         let rank = mark.rank;
@@ -790,23 +796,19 @@ impl<'a> read::Json<'a> for Json<'a, '_> {
 
 /// An integer as JSON reads what Jason writes for it: the nearest double, which past a
 /// double's range is ±Infinity. And whether JavaScript writes it back as the same integer.
-/// Small bigints (up to 1024 bits, covering all finite f64 integers like `123456789012345680000`)
-/// are decoded on the light scheduler without bouncing to dirty CPU.
+/// Integers outside `i64`/`u64` bounce to a dirty scheduler on bounded calls so a huge
+/// arbitrary-precision integer cannot stall or OOM a normal BEAM scheduler via `enif_term_to_binary`.
 fn integer_light(term: Term, reading: &Reading) -> Option<(Number, bool)> {
     let integer: i128 = if let Ok(i) = term.decode::<i64>() {
         i.into()
     } else if let Ok(u) = term.decode::<u64>() {
         u.into()
     } else {
-        let big = term.decode::<BigInt>().ok()?;
-        let bits = big.bits() as usize;
-        if reading.bounded && bits > 1024 {
+        if reading.bounded {
             reading.heavy.set(true);
             return None;
         }
-        if !reading.weigh(bits / 4) {
-            return None;
-        }
+        let big = term.decode::<BigInt>().ok()?;
         let digits = big.to_string();
         return Some((Number::from(digits.parse::<f64>().ok()?), false));
     };

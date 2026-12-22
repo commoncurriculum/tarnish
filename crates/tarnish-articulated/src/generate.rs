@@ -5,7 +5,7 @@ use tarnish::transform::{MarkOp, Step, Transform};
 use tarnish::{Error, Node, Result, Value, json};
 
 use crate::id_list::{Bind, ElementIdGenerator, IdList};
-use crate::replay::capture_target_ids;
+use crate::replay::{self, Direction};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StepIntent {
@@ -13,12 +13,18 @@ pub(crate) enum StepIntent {
     Retype,
 }
 
+#[derive(Clone, Debug)]
+pub struct GeneratedUpdates {
+    pub id_list: IdList,
+    pub updates: Vec<Value>,
+}
+
 /// Convert a `Transform` into articulated `Update[]` with `captureTargets: true` + updated `IdList`.
 pub fn generate_updates(
     tr: &Transform<'_>,
     id_list: IdList,
     id_gen: &mut ElementIdGenerator,
-) -> Result<(IdList, Vec<Value>)> {
+) -> Result<GeneratedUpdates> {
     generate_updates_with_meta(tr, id_list, id_gen, &[], &[])
 }
 
@@ -28,7 +34,7 @@ pub(crate) fn generate_updates_with_meta(
     id_gen: &mut ElementIdGenerator,
     intents: &[Option<StepIntent>],
     matches: &[(usize, usize)],
-) -> Result<(IdList, Vec<Value>)> {
+) -> Result<GeneratedUpdates> {
     let start_doc = tr.docs().first().unwrap_or_else(|| tr.doc());
     if id_list.len() != start_doc.content().size() {
         return Err(Error::Range(
@@ -36,11 +42,10 @@ pub(crate) fn generate_updates_with_meta(
         ));
     }
 
-    // Only capture match target IDs up front when matches exist, avoiding an unconditional IdList clone.
     let match_entries = if !matches.is_empty() {
         let mut arr = Vec::with_capacity(matches.len());
         for &(from, to) in matches {
-            let ids = capture_target_ids(&id_list, from, to);
+            let ids = replay::capture_target_ids(&id_list, from, to);
             let slice = start_doc.slice(from, to, false)?.to_json().to_value();
             arr.push(json::json!({ "ids": ids, "slice": slice }));
         }
@@ -50,9 +55,9 @@ pub(crate) fn generate_updates_with_meta(
     };
 
     let mut updates = Vec::with_capacity(tr.steps().len());
-    for (i, step) in tr.steps().iter().enumerate() {
-        let doc = &tr.docs()[i];
-        let intent = intents.get(i).copied().flatten();
+    for (index, step) in tr.steps().iter().enumerate() {
+        let doc = &tr.docs()[index];
+        let intent = intents.get(index).copied().flatten();
         match step {
             Step::Replace {
                 from,
@@ -63,23 +68,27 @@ pub(crate) fn generate_updates_with_meta(
                 if *from == *to && slice.size() == 0 {
                     continue;
                 }
-                let forwards = intent != Some(StepIntent::Before);
+                let direction = if intent == Some(StepIntent::Before) {
+                    Direction::Backwards
+                } else {
+                    Direction::Forwards
+                };
                 let (new_ids, range) = generate_replace_range(
                     *from,
                     *to,
                     slice.size(),
-                    forwards,
+                    direction,
                     id_list,
                     doc,
                     id_gen,
                 )?;
                 let mut obj = json::Map::new();
                 obj.insert("type".into(), Value::String("replace".into()));
-                if let Some(int) = intent {
+                if let Some(step_intent) = intent {
                     obj.insert(
                         "intent".into(),
                         Value::String(
-                            match int {
+                            match step_intent {
                                 StepIntent::Before => "before",
                                 StepIntent::Retype => "retype",
                             }
@@ -106,17 +115,23 @@ pub(crate) fn generate_updates_with_meta(
                 insert,
                 structure,
             } => {
-                let (ids1, right_range) = generate_replace_around_range(
+                let (ids_after_right, right_range) = generate_replace_around_range(
                     *gap_to,
                     *to,
                     slice.size().saturating_sub(*insert),
-                    false,
+                    Direction::Backwards,
                     id_list,
                     doc,
                     id_gen,
                 )?;
-                let (ids2, left_range) = generate_replace_around_range(
-                    *from, *gap_from, *insert, true, ids1, doc, id_gen,
+                let (ids_after_left, left_range) = generate_replace_around_range(
+                    *from,
+                    *gap_from,
+                    *insert,
+                    Direction::Forwards,
+                    ids_after_right,
+                    doc,
+                    id_gen,
                 )?;
                 let mut obj = json::Map::new();
                 obj.insert("type".into(), Value::String("replaceAround".into()));
@@ -133,7 +148,7 @@ pub(crate) fn generate_updates_with_meta(
                     obj.insert("structure".into(), Value::Bool(true));
                 }
                 updates.push(Value::Object(obj));
-                id_list = ids2;
+                id_list = ids_after_left;
             }
             Step::Mark { op, from, to, mark } => {
                 let from_id = id_list.at_id(*from)?.to_json();
@@ -142,7 +157,7 @@ pub(crate) fn generate_updates_with_meta(
                 } else {
                     id_list.at_id(*to)?.to_json()
                 };
-                let target_ids = capture_target_ids(&id_list, *from, *to);
+                let target_ids = replay::capture_target_ids(&id_list, *from, *to);
                 let action = match op {
                     MarkOp::Add => "add",
                     MarkOp::Remove => "remove",
@@ -171,7 +186,7 @@ pub(crate) fn generate_updates_with_meta(
             Step::Attr { pos, attr, value } => {
                 let expected = doc
                     .node_at(*pos)?
-                    .and_then(|n| n.attrs().get(attr).map(|v| v.to_value()))
+                    .and_then(|node| node.attrs().get(attr).map(|val| val.to_value()))
                     .unwrap_or(Value::Null);
                 updates.push(json::json!({
                     "type": "nodeAttr",
@@ -200,20 +215,24 @@ pub(crate) fn generate_updates_with_meta(
         first.insert("matches".into(), Value::Array(match_arr));
     }
 
-    Ok((id_list, updates))
+    Ok(GeneratedUpdates { id_list, updates })
 }
 
 fn generate_replace_around_range(
     from: usize,
     to: usize,
     slice_size: usize,
-    forwards: bool,
+    direction: Direction,
     id_list: IdList,
     doc: &Node<'_>,
     id_gen: &mut ElementIdGenerator,
 ) -> Result<(IdList, Value)> {
     if from == to && slice_size == 0 {
-        let anchor = id_list.cursor_at(from, if forwards { Bind::Left } else { Bind::Right })?;
+        let bind = match direction {
+            Direction::Forwards => Bind::Left,
+            Direction::Backwards => Bind::Right,
+        };
+        let anchor = id_list.cursor_at(from, bind)?;
         return Ok((
             id_list,
             json::json!({
@@ -222,23 +241,24 @@ fn generate_replace_around_range(
             }),
         ));
     }
-    generate_replace_range(from, to, slice_size, forwards, id_list, doc, id_gen)
+    generate_replace_range(from, to, slice_size, direction, id_list, doc, id_gen)
 }
 
 fn generate_replace_range(
     from: usize,
     to: usize,
     slice_size: usize,
-    forwards: bool,
+    direction: Direction,
     mut id_list: IdList,
     doc: &Node<'_>,
     id_gen: &mut ElementIdGenerator,
 ) -> Result<(IdList, Value)> {
     let deletes = from < to;
     let inserts = slice_size > 0;
+    let forwards = direction == Direction::Forwards;
 
     if inserts && deletes {
-        let target_ids = capture_target_ids(&id_list, from, to);
+        let target_ids = replay::capture_target_ids(&id_list, from, to);
         let expected = doc.slice(from, to, false)?.to_json().to_value();
         let (anchor, head) = if forwards {
             (id_list.at_id(from)?, id_list.at_id(to - 1)?)
@@ -293,7 +313,7 @@ fn generate_replace_range(
         ));
     }
 
-    let target_ids = capture_target_ids(&id_list, from, to);
+    let target_ids = replay::capture_target_ids(&id_list, from, to);
     let expected = doc.slice(from, to, false)?.to_json().to_value();
     let (anchor, head) = if forwards {
         (id_list.at_id(from)?, id_list.at_id(to - 1)?)

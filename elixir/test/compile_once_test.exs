@@ -340,7 +340,7 @@ defmodule Tarnish.CompileOnceTest do
 
     # Open once, run XML -> edit -> apply -> HTML -> raw JSON dump without re-parsing
     assert {:ok, handle} = Tarnish.Articulated.open(schema, doc_json, state)
-    assert {:ok, xml} = Tarnish.Articulated.doc_to_xml(handle)
+    assert {:ok, xml} = Tarnish.Articulated.doc_to_xml(schema, handle)
     assert xml =~ ~s(<paragraph id="base.0:0">Alpha beta</paragraph>)
 
     edit_json =
@@ -352,10 +352,10 @@ defmodule Tarnish.CompileOnceTest do
       })
 
     assert {:ok, %{"updates" => updates}} =
-             Tarnish.Articulated.doc_updates_from_edit(handle, edit_json, "h1")
+             Tarnish.Articulated.doc_updates_from_edit(schema, handle, edit_json, "h1")
 
-    assert {:ok, handle2} = Tarnish.Articulated.doc_apply_updates(handle, updates)
-    assert {:conflict, _} = Tarnish.Articulated.doc_apply_updates(handle2, updates)
+    assert {:ok, handle2} = Tarnish.Articulated.doc_apply_updates(schema, handle, updates)
+    assert {:conflict, _} = Tarnish.Articulated.doc_apply_updates(schema, handle2, updates)
 
     assert {:ok, "<p>Alpha <strong>gamma</strong></p>"} =
              Tarnish.Articulated.doc_to_html(engine, handle2)
@@ -438,9 +438,9 @@ defmodule Tarnish.CompileOnceTest do
     }
 
     assert {:ok, %{"updates" => updates}} =
-             Tarnish.Articulated.doc_updates_from_edit(handle, edit, "nb1")
+             Tarnish.Articulated.doc_updates_from_edit(schema, handle, edit, "nb1")
 
-    assert {:ok, handle2} = Tarnish.Articulated.doc_apply_updates(handle, updates)
+    assert {:ok, handle2} = Tarnish.Articulated.doc_apply_updates(schema, handle, updates)
 
     assert {:ok, ["<p>Body one</p>", "<p>Body two</p>", "<p>Body three</p>", nil]} =
              Tarnish.Articulated.doc_children_to_html(engine, handle2, %{"card" => 1})
@@ -448,5 +448,196 @@ defmodule Tarnish.CompileOnceTest do
     {after_doc, _state} = Tarnish.Articulated.doc_dump(handle2)
     ids = Enum.map(after_doc["content"], & &1["attrs"]["id"])
     assert ids == ["orig-1", "gen-2", "gen-3", "leaf-1"]
+  end
+
+  test "Tarnish.Html compiles ArticulatedPolicy and HtmlOptions once at boot" do
+    spec = %{
+      "schema" => %{
+        "nodes" => %{
+          "doc" => %{"content" => "card+"},
+          "card" => %{
+            "content" => "cardTitle block+",
+            "attrs" => %{"id" => %{"default" => nil}}
+          },
+          "cardTitle" => %{"content" => "inline*"},
+          "paragraph" => %{"group" => "block", "content" => "inline*"},
+          "heading" => %{
+            "group" => "block",
+            "content" => "inline*",
+            "attrs" => %{"level" => %{"default" => 1}}
+          },
+          "flatListItemBullet" => %{
+            "group" => "block",
+            "content" => "inline*",
+            "attrs" => %{"indent" => %{"hasDefault" => true}}
+          },
+          "text" => %{"group" => "inline"}
+        },
+        "marks" => %{
+          "link" => %{"attrs" => %{"href" => %{}}}
+        }
+      },
+      "toDOM" => %{
+        "nodes" => %{
+          "card" => ["div", 0],
+          "cardTitle" => ["h3", 0],
+          "paragraph" => ["p", 0],
+          "heading" => ["h${level}", 0],
+          "flatListItemBullet" => ["li", 0]
+        },
+        "marks" => %{
+          "link" => ["a", %{"href" => %{"$attr" => "href"}}, 0]
+        }
+      },
+      "parseDOM" => %{"nodes" => %{}, "marks" => %{}},
+      "htmlOptions" => %{
+        "flatLists" => %{
+          "flatListItemBullet" => %{"tag" => "ul", "listStyleType" => "disc", "task" => false}
+        },
+        "trailingBreak" => %{
+          "html" => ~s(<br data-external-trailing-break="">),
+          "emptyFallbackHtml" => ~s(<p><br data-external-trailing-break=""></p>)
+        },
+        "childrenSkipFirst" => %{"card" => 1},
+        "childrenWrapper" => %{"prefix" => ~s(<div class="tiptap">), "suffix" => "</div>"}
+      },
+      "managedBlockAttrs" => %{"card" => ["id"]},
+      "newBlockIdTypes" => ["card"],
+      "uniqueObjectIdAttr" => "id",
+      "attrSchemas" => %{
+        "nodes" => %{
+          "heading" => %{
+            "type" => "object",
+            "properties" => %{"level" => %{"enum" => [1, 2, 3]}}
+          }
+        },
+        "marks" => %{
+          "link" => %{
+            "type" => "object",
+            "properties" => %{
+              "href" => %{
+                "type" => "string",
+                "not" => %{
+                  "pattern" => "^[\\u0000-\\u0020]*[jJ][aA][vV][aA][sS][cC][rR][iI][pP][tT]:"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    engine = Tarnish.Html.compile!(spec)
+
+    orig_id = "507f1f77bcf86cd799439011"
+
+    doc = %{
+      "type" => "doc",
+      "content" => [
+        %{
+          "type" => "card",
+          "attrs" => %{"id" => orig_id},
+          "content" => [
+            %{"type" => "cardTitle", "content" => [%{"type" => "text", "text" => "T"}]},
+            %{"type" => "paragraph"},
+            %{
+              "type" => "flatListItemBullet",
+              "attrs" => %{"indent" => 0},
+              "content" => [%{"type" => "text", "text" => "First"}]
+            }
+          ]
+        }
+      ]
+    }
+
+    state =
+      Jason.encode!(%{
+        bunchIds: ["base.0"],
+        signedCounts: [14],
+        startCounterDeltas: [],
+        startCounterValues: []
+      })
+
+    # Managed attr `id` is hidden from XML
+    assert {:ok, xml} = Tarnish.Articulated.to_xml(engine, doc, state)
+    refute xml =~ orig_id
+
+    # Invalid heading level rejected at edit time by compiled attrSchemas
+    assert {:ok, %{"refused" => _}} =
+             Tarnish.Articulated.updates_from_edit(
+               engine,
+               doc,
+               state,
+               %{
+                 "op" => "set",
+                 "ids" => ["base.0:4"],
+                 "type" => "heading",
+                 "attrs" => [%{"name" => "level", "value" => "9"}]
+               },
+               "p1"
+             )
+
+    # javascript: URL rejected at edit time by compiled attrSchemas
+    assert {:ok, %{"refused" => _}} =
+             Tarnish.Articulated.updates_from_edit(
+               engine,
+               doc,
+               state,
+               %{
+                 "op" => "mark",
+                 "in" => "base.0:6",
+                 "find" => "First",
+                 "action" => "add",
+                 "mark" => "link",
+                 "attrs" => %{"href" => "javascript:alert(1)"}
+               },
+               "p2"
+             )
+
+    # Inserting a new card auto-generates a 24-hex ObjectId and renders wrapped childrenHtml
+    assert {:ok, %{"updates" => updates}} =
+             Tarnish.Articulated.updates_from_edit(
+               engine,
+               doc,
+               state,
+               %{
+                 "op" => "insert",
+                 "at" => "after",
+                 "id" => "base.0:0",
+                 "content" => "<card><cardTitle>Two</cardTitle><paragraph>Body</paragraph></card>"
+               },
+               "p3"
+             )
+
+    assert {:ok,
+            %{
+              "proseMirror" => %{"json" => after_doc},
+              "childrenHtml" => [first_html, second_html]
+            }} = Tarnish.Articulated.apply_updates_with_children_html(engine, doc, state, updates)
+
+    [card1, card2] = after_doc["content"]
+    assert card1["attrs"]["id"] == orig_id
+    assert Regex.match?(~r/^[0-9a-f]{24}$/, card2["attrs"]["id"])
+    assert card2["attrs"]["id"] != orig_id
+
+    # Empty paragraph gets trailing <br> and flatList wraps in <ul> inside <div class="tiptap">
+    assert first_html ==
+             ~s(<div class="tiptap"><p><br data-external-trailing-break=""></p><ul style="margin-bottom: 0; list-style-type: disc;"><li>First</li></ul></div>)
+
+    assert second_html == ~s(<div class="tiptap"><p>Body</p></div>)
+
+    # Duplicate/reused ObjectId via forged update is rejected by uniqueObjectIdAttr
+    forged =
+      updates
+      |> Jason.encode!()
+      |> String.replace(card2["attrs"]["id"], orig_id)
+      |> Jason.decode!()
+
+    assert forged != updates
+
+    assert {:ok, %{"conflict" => conflict}} =
+             Tarnish.Articulated.apply_updates(engine, doc, state, forged)
+
+    assert conflict =~ "duplicate" or conflict =~ "id"
   end
 end

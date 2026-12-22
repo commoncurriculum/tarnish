@@ -10,4 +10,6 @@ description = "Schema-agnostic articulated IdList and XML serialization for Pros
 
 [dependencies]
 quick-xml = "0.37"
+regress = { path = "../../vendor/regress", features = ["prohibit-unsafe"] }
+rustc-hash = "2"
 tarnish = { path = "../tarnish" }

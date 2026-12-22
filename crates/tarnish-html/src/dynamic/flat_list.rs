@@ -1,0 +1,320 @@
+//! Schema-driven flat-list joining and trailing-break AST HTML rendering.
+//!
+//! Replicates `tiptap-extension-flat-list`'s `JoinListDOMSerializer(..., "getHTML")` and
+//! `tiptap-extension-trailing-break`'s `addTrailingBreaks` directly from the ProseMirror AST
+//! without intermediate DOM trees or regex post-processing.
+
+use std::fmt::Write as _;
+
+use rustc_hash::FxHashMap;
+use tarnish::chunk::Kind;
+use tarnish::js::stack;
+use tarnish::{Error, Node, Result, Value, Whitespace};
+
+use crate::serialize::escape_attribute;
+
+/// Configuration for a single flat-list item node type.
+#[derive(Clone, Debug)]
+pub(crate) struct FlatListSpec {
+    pub tag: Box<str>,
+    pub list_style_type: Box<str>,
+    pub is_task: bool,
+}
+
+/// Optional trailing-break injection settings matching `tiptap-extension-trailing-break`.
+#[derive(Clone, Debug)]
+pub(crate) struct TrailingBreakConfig {
+    pub html: Box<str>,
+    pub empty_fallback_html: Option<Box<str>>,
+}
+
+/// Optional AST-level HTML serialization options parsed from the `"htmlOptions"` section of a
+/// [`crate::DynamicHtml`] JSON specification.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HtmlOptions {
+    pub flat_lists: FxHashMap<String, FlatListSpec>,
+    pub trailing_break: Option<TrailingBreakConfig>,
+}
+
+impl HtmlOptions {
+    pub(crate) fn from_json(val: Option<&Value>) -> Result<Self> {
+        let Some(obj) = val.and_then(Value::as_object) else {
+            return Ok(Self::default());
+        };
+
+        let mut flat_lists = FxHashMap::default();
+        if let Some(map) = obj.get("flatLists").and_then(Value::as_object) {
+            for (node_name, entry) in map {
+                let entry_obj = entry
+                    .as_object()
+                    .ok_or_else(|| Error::Type("flatLists entry must be an object".into()))?;
+                let tag = entry_obj
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Error::Type("flatLists entry missing \"tag\"".into()))?;
+                let list_style_type = entry_obj
+                    .get("listStyleType")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        Error::Type("flatLists entry missing \"listStyleType\"".into())
+                    })?;
+                let is_task = entry_obj
+                    .get("task")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                flat_lists.insert(
+                    node_name.to_string(),
+                    FlatListSpec {
+                        tag: tag.into(),
+                        list_style_type: list_style_type.into(),
+                        is_task,
+                    },
+                );
+            }
+        }
+
+        let trailing_break = if let Some(tb) = obj.get("trailingBreak").and_then(Value::as_object) {
+            let html = tb
+                .get("html")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::Type("trailingBreak missing \"html\"".into()))?;
+            let empty_fallback_html = tb
+                .get("emptyFallbackHtml")
+                .and_then(Value::as_str)
+                .map(Into::into);
+            Some(TrailingBreakConfig {
+                html: html.into(),
+                empty_fallback_html,
+            })
+        } else {
+            None
+        };
+
+        Ok(Self {
+            flat_lists,
+            trailing_break,
+        })
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        !self.flat_lists.is_empty() || self.trailing_break.is_some()
+    }
+}
+
+/// Whether `node` (a textblock) needs an external trailing break, matching
+/// `tiptap-extension-trailing-break`'s `addTrailingBreaksNode`.
+pub(crate) fn needs_trailing_break(node: &Node<'_>) -> Result<bool> {
+    let node_type = node.node_type();
+    if !node_type.inline_content() || node_type.whitespace() == Whitespace::Pre {
+        return Ok(false);
+    }
+    let count = node.child_count();
+    if count == 0 {
+        return Ok(true);
+    }
+    let last = node.child(count - 1)?;
+    if !last.is_text() {
+        return Ok(true);
+    }
+    Ok(last
+        .text()
+        .and_then(|text| text.as_str())
+        .is_some_and(|s| s.ends_with('\n')))
+}
+
+struct ListBlock {
+    node_name: String,
+    tag: Box<str>,
+    list_style_type: Box<str>,
+    is_task: bool,
+    items: Vec<ListItem>,
+}
+
+struct ListItem {
+    checked: bool,
+    aria_label: String,
+    inline_html: String,
+    nested: Vec<usize>,
+}
+
+/// Arena of joined/nested flat-list trees matching `JoinListDOMSerializer`'s exact `lastLists`
+/// algorithm (including non-contiguous indent jumps such as `0 -> 2 -> 0`).
+pub(crate) struct FlatListJoiner {
+    blocks: Vec<ListBlock>,
+    roots: Vec<usize>,
+    last_lists: Vec<Option<usize>>,
+}
+
+impl FlatListJoiner {
+    pub(crate) fn new() -> Self {
+        Self {
+            blocks: Vec::new(),
+            roots: Vec::new(),
+            last_lists: Vec::new(),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.roots.is_empty()
+    }
+
+    pub(crate) fn push_item(
+        &mut self,
+        node: &Node<'_>,
+        spec: &FlatListSpec,
+        inline_html: String,
+    ) -> Result<()> {
+        let indent = read_indent(node);
+        let checked = node
+            .attrs()
+            .get("checked")
+            .is_some_and(|val| matches!(val.kind(), Kind::Bool(true)));
+        let aria_label = if spec.is_task {
+            let text = node_plain_text(node)?;
+            if text.is_empty() {
+                "Task item checkbox for empty task item".to_owned()
+            } else {
+                format!("Task item checkbox for {text}")
+            }
+        } else {
+            String::new()
+        };
+
+        let item = ListItem {
+            checked,
+            aria_label,
+            inline_html,
+            nested: Vec::new(),
+        };
+
+        let node_name = node.node_type().name();
+        let existing_same = self
+            .last_lists
+            .get(indent)
+            .copied()
+            .flatten()
+            .filter(|&id| self.blocks[id].node_name == node_name);
+
+        if let Some(list_id) = existing_same {
+            self.blocks[list_id].items.push(item);
+            self.last_lists.truncate(indent + 1);
+            return Ok(());
+        }
+
+        let new_list_id = self.blocks.len();
+        self.blocks.push(ListBlock {
+            node_name: node_name.to_owned(),
+            tag: spec.tag.clone(),
+            list_style_type: spec.list_style_type.clone(),
+            is_task: spec.is_task,
+            items: vec![item],
+        });
+
+        // Nest under the previous indent level's last list item when one exists; otherwise emit as
+        // a sibling root list while preserving `last_lists[0..indent]` intact (matches JS
+        // `if (indent > 0 && lastLists[indent - 1] !== undefined)`).
+        if indent > 0
+            && let Some(parent_list_id) = self.last_lists.get(indent - 1).copied().flatten()
+            && let Some(parent_item) = self.blocks[parent_list_id].items.last_mut()
+        {
+            parent_item.nested.push(new_list_id);
+        } else {
+            self.roots.push(new_list_id);
+        }
+
+        if self.last_lists.len() <= indent {
+            self.last_lists.resize(indent + 1, None);
+        }
+        self.last_lists[indent] = Some(new_list_id);
+        self.last_lists.truncate(indent + 1);
+        Ok(())
+    }
+
+    pub(crate) fn flush_into(&mut self, out: &mut String) {
+        for &root_id in &self.roots {
+            self.write_block(root_id, out);
+        }
+        self.blocks.clear();
+        self.roots.clear();
+        self.last_lists.clear();
+    }
+
+    fn write_block(&self, block_id: usize, out: &mut String) {
+        stack::grow(|| {
+            let block = &self.blocks[block_id];
+            out.push('<');
+            out.push_str(&block.tag);
+            if block.is_task {
+                out.push_str(" data-task-list=\"\"");
+            }
+            let _ = write!(
+                out,
+                " style=\"margin-bottom: 0; list-style-type: {};\">",
+                block.list_style_type
+            );
+
+            for item in &block.items {
+                if block.is_task {
+                    out.push_str("<li");
+                    if item.checked {
+                        out.push_str(" data-checked=\"\"");
+                    }
+                    out.push_str(
+                        " style=\"position: relative;\"><label style=\"position: absolute; left: -20px; top: 0; user-select: none;\"><input type=\"checkbox\" disabled=\"\"",
+                    );
+                    if item.checked {
+                        out.push_str(" checked=\"\"");
+                    }
+                    out.push_str(" aria-label=\"");
+                    escape_attribute(out, &item.aria_label);
+                    out.push_str("\"><span></span></label><div>");
+                    out.push_str(&item.inline_html);
+                    for &nested_id in &item.nested {
+                        self.write_block(nested_id, out);
+                    }
+                    out.push_str("</div></li>");
+                } else {
+                    out.push_str("<li>");
+                    out.push_str(&item.inline_html);
+                    for &nested_id in &item.nested {
+                        self.write_block(nested_id, out);
+                    }
+                    out.push_str("</li>");
+                }
+            }
+
+            out.push_str("</");
+            out.push_str(&block.tag);
+            out.push('>');
+        });
+    }
+}
+
+fn read_indent(node: &Node<'_>) -> usize {
+    match node.attrs().get("indent").map(|val| val.kind()) {
+        Some(Kind::Number(num)) => {
+            let f = num.as_f64();
+            if f.is_finite() && f >= 0.0 {
+                f as usize
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// ProseMirror `node.textContent` for an inline-content block (concatenates text nodes only,
+/// skipping atom inline nodes such as `linkInline`).
+fn node_plain_text(node: &Node<'_>) -> Result<String> {
+    let mut out = String::new();
+    for index in 0..node.child_count() {
+        let child = node.child(index)?;
+        if child.is_text()
+            && let Some(text) = child.text().and_then(|t| t.as_str())
+        {
+            out.push_str(text);
+        }
+    }
+    Ok(out)
+}
