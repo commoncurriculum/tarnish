@@ -303,11 +303,14 @@ impl ReplaceRange {
     }
 }
 
-/// Distinguishes an absent `"expected"` key (wire representation of JS `undefined`) from an
-/// explicitly provided JSON value (including `null`).
+/// Optimistic-concurrency expectation for a `nodeAttr` update:
+/// - `Omitted`: neither `"expected"` nor `"expectedAbsent": true` was provided.
+/// - `Absent`: `"expectedAbsent": true` (expects the attribute to be unset/`undefined`).
+/// - `Present(val)`: `"expected": val` (expects the attribute to equal `val`, including `null`).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ExpectedAttr {
+    Omitted,
     Absent,
     Present(Value),
 }
@@ -500,9 +503,22 @@ impl Update {
                     .and_then(Value::as_str)
                     .ok_or_else(|| Error::Type("nodeAttr missing attr".into()))?
                     .to_owned();
-                let expected = match obj.get("expected") {
-                    Some(v) => ExpectedAttr::Present(v.clone()),
-                    None => ExpectedAttr::Absent,
+                let expected_absent = match obj.get("expectedAbsent") {
+                    None => false,
+                    Some(Value::Bool(true)) => true,
+                    Some(_) => {
+                        return Err(Error::Type("nodeAttr expectedAbsent must be true".into()));
+                    }
+                };
+                let expected = match (obj.get("expected"), expected_absent) {
+                    (Some(_), true) => {
+                        return Err(Error::Other(format!(
+                            "conflicting expected attribute: {attr}"
+                        )));
+                    }
+                    (Some(v), false) => ExpectedAttr::Present(v.clone()),
+                    (None, true) => ExpectedAttr::Absent,
+                    (None, false) => ExpectedAttr::Omitted,
                 };
                 let value = obj.get("value").cloned();
                 UpdateKind::NodeAttr {
@@ -1174,26 +1190,17 @@ fn apply_one<'a>(
                         return Err(Error::Other(format!("attribute changed: {attr}")));
                     }
                 }
-                ExpectedAttr::Absent if opts.targets == TargetsPolicy::Required => {
-                    // JSON strips `"expected": undefined` for `AttributeDefault::Undefined` attrs
-                    // (e.g. `flatListItem*` `indent`). Accept absent `expected` only when the
-                    // schema default is `Undefined` AND the attribute is still unset on `node`.
-                    let allows_undefined = node
-                        .node_type()
-                        .spec()
-                        .attrs
-                        .iter()
-                        .find(|(k, _)| k == attr)
-                        .is_some_and(|(_, spec)| {
-                            matches!(spec.default, AttributeDefault::Undefined)
-                        });
-                    if !(allows_undefined && current.is_none()) {
-                        return Err(Error::Other(
-                            "nodeAttr update requires expected original value".into(),
-                        ));
+                ExpectedAttr::Absent => {
+                    if current.is_some() {
+                        return Err(Error::Other(format!("attribute changed: {attr}")));
                     }
                 }
-                ExpectedAttr::Absent => {}
+                ExpectedAttr::Omitted if opts.targets == TargetsPolicy::Required => {
+                    return Err(Error::Other(
+                        "nodeAttr update requires expected original value".into(),
+                    ));
+                }
+                ExpectedAttr::Omitted => {}
             }
             apply_step(
                 tr,

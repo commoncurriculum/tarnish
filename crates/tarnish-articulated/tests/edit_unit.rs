@@ -396,3 +396,115 @@ fn enforces_managed_attrs_attr_schemas_and_adversarial_guards() {
         "got: {applied:?}"
     );
 }
+
+#[test]
+fn node_attr_expected_absent_round_trips_and_detects_conflicts() {
+    let spec = SchemaSpec::from_json(&json::json!({
+        "nodes": {
+            "doc": { "content": "item+" },
+            "item": {
+                "content": "text*",
+                "attrs": { "indent": { "hasDefault": true } }
+            },
+            "text": {}
+        },
+        "marks": {}
+    }))
+    .expect("spec");
+    let schema = Schema::new(spec).expect("schema");
+    let doc = Node::from_json(
+        &schema,
+        &json::json!({
+            "type": "doc",
+            "content": [{ "type": "item", "content": [{ "type": "text", "text": "alpha" }] }]
+        }),
+    )
+    .expect("doc");
+    let ids = IdList::from_compact_value(&json::json!({
+        "bunchIds": ["base.0"],
+        "signedCounts": [doc.content().size()],
+        "startCounterDeltas": [],
+        "startCounterValues": []
+    }))
+    .expect("ids");
+
+    let edit_opts = EditOptions::new();
+    let EditResult::Ok { updates, .. } = updates_from_edit(
+        &doc,
+        &ids,
+        &json::json!({
+            "op": "set",
+            "ids": ["base.0:0"],
+            "attrs": [{ "name": "indent", "value": "2" }]
+        }),
+        "ea1",
+        &edit_opts,
+    ) else {
+        panic!("expected set indent to produce updates");
+    };
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["expectedAbsent"], json::json!(true));
+    assert!(
+        updates[0]
+            .as_object()
+            .is_some_and(|m| !m.contains_key("expected"))
+    );
+
+    let apply_opts = ApplyOptions::new()
+        .with_anchor(AnchorPolicy::Required)
+        .with_targets(TargetsPolicy::Required);
+    let ApplyResult::Ok { doc: after, .. } =
+        apply_updates_atomic(&updates, &doc, &ids, &apply_opts)
+    else {
+        panic!("expected expectedAbsent update to apply cleanly");
+    };
+    assert_eq!(
+        after
+            .node_at(0)
+            .expect("node_at")
+            .and_then(|n| n.attrs().get("indent").map(|v| v.to_value())),
+        Some(json::json!(2))
+    );
+
+    // Replaying the same expectedAbsent update against the already-indented doc must conflict.
+    match apply_updates_atomic(&updates, &after, &ids, &apply_opts) {
+        ApplyResult::Conflict { reason } => {
+            assert!(
+                reason.contains("attribute changed: indent"),
+                "unexpected conflict reason: {reason}"
+            );
+        }
+        other => panic!("expected Conflict, got: {other:?}"),
+    }
+
+    // Omitting both expected and expectedAbsent must conflict under TargetsPolicy::Required.
+    let omitted = vec![json::json!({
+        "type": "nodeAttr",
+        "elementId": { "bunchId": "base.0", "counter": 0 },
+        "attr": "indent",
+        "value": 2
+    })];
+    assert!(matches!(
+        apply_updates_atomic(&omitted, &doc, &ids, &apply_opts),
+        ApplyResult::Conflict { .. }
+    ));
+
+    // Providing both expected and expectedAbsent must conflict.
+    let conflicting = vec![json::json!({
+        "type": "nodeAttr",
+        "elementId": { "bunchId": "base.0", "counter": 0 },
+        "expected": 1,
+        "expectedAbsent": true,
+        "attr": "indent",
+        "value": 2
+    })];
+    match apply_updates_atomic(&conflicting, &doc, &ids, &apply_opts) {
+        ApplyResult::Conflict { reason } => {
+            assert!(
+                reason.contains("conflicting expected attribute: indent"),
+                "unexpected conflict reason: {reason}"
+            );
+        }
+        other => panic!("expected Conflict, got: {other:?}"),
+    }
+}
