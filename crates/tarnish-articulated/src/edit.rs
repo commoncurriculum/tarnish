@@ -1,5 +1,9 @@
 //! Content-agnostic `updates_from_edit` covering all articulated XML ops (`replace`, `mark`,
 //! `set`, `insert`, `delete`, `split`, `join`, `rewrite`) on `tarnish`.
+//!
+//! External edit JSON is parsed once at the boundary into the closed [`EditOp`] enum so
+//! impossible field combinations (`nth` without `find`, `attrs` on mark remove, undeclared keys
+//! such as `newBlockAttrs`) cannot reach internal op execution.
 
 use rustc_hash::FxHashSet;
 use tarnish::transform::{Mappable, MarkMatch, Step, StepResult, Transform};
@@ -18,6 +22,206 @@ use crate::xml_parse::{self, IdAttr, NewBlockAttrs, ParseContext, TrimMode, XmlN
 pub(crate) enum MarkInheritance {
     Inherit,
     Explicit,
+}
+
+/// Text needle target inside a block (`find` with optional 1-based `nth` occurrence).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FindTarget {
+    pub find: String,
+    pub nth: Option<usize>,
+}
+
+/// Mark edit action: `Add` carries optional XML attributes; `Remove` carries none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MarkAction {
+    Add { attrs: Vec<(String, String)> },
+    Remove,
+}
+
+/// Insertion position relative to the target block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InsertAt {
+    Before,
+    After,
+    Start,
+    End,
+}
+
+/// Closed typed representation of a structured articulated XML edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EditOp {
+    Replace {
+        in_block: String,
+        content: String,
+        target: Option<FindTarget>,
+    },
+    Mark {
+        in_block: String,
+        target: FindTarget,
+        mark: String,
+        action: MarkAction,
+    },
+    Set {
+        ids: Vec<String>,
+        node_type: Option<String>,
+        attrs: Vec<(String, String)>,
+    },
+    Insert {
+        at: InsertAt,
+        id: String,
+        content: String,
+    },
+    Delete {
+        ids: Vec<String>,
+    },
+    Split {
+        before: String,
+        into: String,
+    },
+    Join {
+        first: String,
+        second: String,
+        separator: Option<String>,
+    },
+    Rewrite {
+        content: String,
+    },
+}
+
+impl EditOp {
+    /// Parse an untrusted edit JSON object into a typed [`EditOp`], rejecting unknown keys and
+    /// invalid field combinations at the boundary.
+    pub fn from_json(edit: &Value) -> Result<Self> {
+        let obj = edit
+            .as_object()
+            .ok_or_else(|| Error::Type("edit must be an object".into()))?;
+        let op = obj
+            .get("op")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Type("edit missing op".into()))?;
+
+        match op {
+            "replace" => {
+                check_allowed_keys(obj, op, &["op", "in", "content", "find", "nth"])?;
+                let in_block = require_str(obj, "in", "replace")?.to_owned();
+                let content = require_str(obj, "content", "replace")?.to_owned();
+                let find = optional_str(obj, "find")?;
+                let nth = parse_optional_nth(obj.get("nth"))?;
+                let target = match (find, nth) {
+                    (Some(needle), nth) => Some(FindTarget {
+                        find: needle.to_owned(),
+                        nth,
+                    }),
+                    (None, Some(_)) => {
+                        return Err(Error::Other(
+                            "replace edit \"nth\" requires \"find\"".into(),
+                        ));
+                    }
+                    (None, None) => None,
+                };
+                Ok(Self::Replace {
+                    in_block,
+                    content,
+                    target,
+                })
+            }
+            "mark" => {
+                check_allowed_keys(
+                    obj,
+                    op,
+                    &["op", "in", "find", "nth", "action", "mark", "attrs"],
+                )?;
+                let in_block = require_str(obj, "in", "mark")?.to_owned();
+                let find = require_str(obj, "find", "mark")?.to_owned();
+                let nth = parse_optional_nth(obj.get("nth"))?;
+                let mark = require_str(obj, "mark", "mark")?.to_owned();
+                let action_str = require_str(obj, "action", "mark")?;
+                let action = match action_str {
+                    "add" => MarkAction::Add {
+                        attrs: parse_attr_entries(obj.get("attrs"))?,
+                    },
+                    "remove" => {
+                        if obj.get("attrs").is_some_and(|v| !v.is_null()) {
+                            return Err(Error::Other("mark remove does not take \"attrs\"".into()));
+                        }
+                        MarkAction::Remove
+                    }
+                    other => return Err(Error::Other(format!("invalid mark action \"{other}\""))),
+                };
+                Ok(Self::Mark {
+                    in_block,
+                    target: FindTarget { find, nth },
+                    mark,
+                    action,
+                })
+            }
+            "set" => {
+                check_allowed_keys(obj, op, &["op", "ids", "type", "attrs"])?;
+                let ids = parse_string_list(obj.get("ids"), "set")?;
+                if ids.is_empty() {
+                    return Err(Error::Other("set names no blocks".into()));
+                }
+                let node_type = optional_str(obj, "type")?.map(str::to_owned);
+                let attrs = parse_attr_entries(obj.get("attrs"))?;
+                if node_type.is_none() && attrs.is_empty() {
+                    return Err(Error::Other("set takes a type, attributes, or both".into()));
+                }
+                Ok(Self::Set {
+                    ids,
+                    node_type,
+                    attrs,
+                })
+            }
+            "insert" => {
+                check_allowed_keys(obj, op, &["op", "at", "id", "content"])?;
+                let at = match require_str(obj, "at", "insert")? {
+                    "before" => InsertAt::Before,
+                    "after" => InsertAt::After,
+                    "start" => InsertAt::Start,
+                    "end" => InsertAt::End,
+                    other => return Err(Error::Other(format!("invalid insert at \"{other}\""))),
+                };
+                let id = require_str(obj, "id", "insert")?.to_owned();
+                let content = require_str(obj, "content", "insert")?.to_owned();
+                Ok(Self::Insert { at, id, content })
+            }
+            "delete" => {
+                check_allowed_keys(obj, op, &["op", "ids"])?;
+                let ids = parse_string_list(obj.get("ids"), "delete")?;
+                if ids.is_empty() {
+                    return Err(Error::Other("delete names no blocks".into()));
+                }
+                Ok(Self::Delete { ids })
+            }
+            "split" => {
+                check_allowed_keys(obj, op, &["op", "before", "into"])?;
+                let before = require_str(obj, "before", "split")?.to_owned();
+                let into = require_str(obj, "into", "split")?.to_owned();
+                Ok(Self::Split { before, into })
+            }
+            "join" => {
+                check_allowed_keys(obj, op, &["op", "first", "second", "separator"])?;
+                let first = require_str(obj, "first", "join")?.to_owned();
+                let second = require_str(obj, "second", "join")?.to_owned();
+                let separator = optional_str(obj, "separator")?.map(str::to_owned);
+                Ok(Self::Join {
+                    first,
+                    second,
+                    separator,
+                })
+            }
+            "rewrite" => {
+                check_allowed_keys(obj, op, &["op", "content"])?;
+                let content = require_str(obj, "content", "rewrite")?.to_owned();
+                Ok(Self::Rewrite { content })
+            }
+            other => Err(Error::Other(format!("unsupported edit op: {other}"))),
+        }
+    }
 }
 
 /// Policy passed to [`updates_from_edit`] for managed attributes, schema validation, and
@@ -73,8 +277,8 @@ struct EditOutput {
     new_ids: Vec<String>,
 }
 
-/// Apply any structured articulated XML edit (`replace`, `mark`, `set`, `insert`, `delete`,
-/// `split`, `join`, `rewrite`) to `(doc, id_list)` and generate articulated `Update[]` + `newIds`.
+/// Parse `edit` JSON into an [`EditOp`] and apply it to `(doc, id_list)` to produce articulated
+/// `Update[]` + `newIds`.
 #[must_use]
 pub fn updates_from_edit(
     doc: &Node<'_>,
@@ -83,7 +287,28 @@ pub fn updates_from_edit(
     bunch_prefix: &str,
     opts: &EditOptions<'_>,
 ) -> EditResult {
-    match run_edit(doc, id_list, edit, bunch_prefix, opts) {
+    let op = match EditOp::from_json(edit) {
+        Ok(op) => op,
+        Err(err) => {
+            return EditResult::Refused {
+                reason: err.to_string(),
+            };
+        }
+    };
+    updates_from_edit_op(doc, id_list, &op, bunch_prefix, opts)
+}
+
+/// Apply an already-parsed [`EditOp`] to `(doc, id_list)` and generate articulated `Update[]` +
+/// `newIds`.
+#[must_use]
+pub fn updates_from_edit_op(
+    doc: &Node<'_>,
+    id_list: &IdList,
+    op: &EditOp,
+    bunch_prefix: &str,
+    opts: &EditOptions<'_>,
+) -> EditResult {
+    match run_edit(doc, id_list, op, bunch_prefix, opts) {
         Ok(output) => EditResult::Ok {
             updates: output.updates,
             new_ids: output.new_ids,
@@ -92,6 +317,36 @@ pub fn updates_from_edit(
             reason: err.to_string(),
         },
     }
+}
+
+fn require_str<'a>(obj: &'a json::Map, field: &str, op: &str) -> Result<&'a str> {
+    obj.get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::Type(format!("{op} edit missing \"{field}\"")))
+}
+
+fn optional_str<'a>(obj: &'a json::Map, field: &str) -> Result<Option<&'a str>> {
+    match obj.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_str()
+            .map(Some)
+            .ok_or_else(|| Error::Type(format!("edit \"{field}\" must be a string"))),
+    }
+}
+
+fn parse_string_list(val: Option<&Value>, op: &str) -> Result<Vec<String>> {
+    let arr = val
+        .and_then(Value::as_array)
+        .ok_or_else(|| Error::Type(format!("{op} edit missing ids")))?;
+    let mut ids = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item
+            .as_str()
+            .ok_or_else(|| Error::Type(format!("{op} id must be a string")))?;
+        ids.push(s.to_owned());
+    }
+    Ok(ids)
 }
 
 fn check_allowed_keys(obj: &json::Map, op: &str, allowed: &[&str]) -> Result<()> {
@@ -241,8 +496,8 @@ pub(crate) fn replace_inline<'a>(
     if inherit {
         let mut new_text = String::new();
         for node in &parsed_nodes {
-            if let Some(text) = node.text().and_then(|t| t.as_str()) {
-                new_text.push_str(text);
+            if let Some(text) = node.text() {
+                new_text.push_str(&text.to_string_lossy());
             }
         }
 
@@ -287,7 +542,7 @@ pub(crate) fn replace_inline<'a>(
 fn run_edit(
     doc: &Node<'_>,
     id_list: &IdList,
-    edit: &Value,
+    op: &EditOp,
     bunch_prefix: &str,
     opts: &EditOptions<'_>,
 ) -> Result<EditOutput> {
@@ -299,14 +554,6 @@ fn run_edit(
         )));
     }
 
-    let obj = edit
-        .as_object()
-        .ok_or_else(|| Error::Type("edit must be an object".into()))?;
-    let op = obj
-        .get("op")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Type("edit missing op".into()))?;
-
     let default_xml_opts = XmlOptions::default();
     let ctx = ParseContext {
         xml_opts: opts.xml_opts.unwrap_or(&default_xml_opts),
@@ -317,79 +564,96 @@ fn run_edit(
     let mut tr = Transform::new(doc.clone());
     let mut intents: Vec<Option<StepIntent>> = Vec::new();
     let mut matches: Vec<(usize, usize)> = Vec::new();
-
     let mut new_attrs =
         NewBlockAttrs::default().with_object_id_types(opts.new_block_id_types.iter().cloned());
 
     match op {
-        "replace" => {
-            check_allowed_keys(obj, op, &["op", "in", "content", "find", "nth"])?;
-            op_replace(doc, id_list, &schema, obj, ctx, &mut tr, &mut matches)?;
-        }
-        "mark" => {
-            check_allowed_keys(
-                obj,
-                op,
-                &["op", "in", "find", "nth", "action", "mark", "attrs"],
-            )?;
-            op_mark(doc, id_list, &schema, obj, ctx, &mut tr, &mut matches)?;
-        }
-        "set" => {
-            check_allowed_keys(obj, op, &["op", "ids", "type", "attrs"])?;
-            op_set(
-                doc,
-                id_list,
-                &schema,
-                obj,
-                &mut new_attrs,
-                ctx,
-                &mut tr,
-                &mut intents,
-            )?;
-        }
-        "insert" => {
-            check_allowed_keys(obj, op, &["op", "at", "id", "content"])?;
-            op_insert(
-                doc,
-                id_list,
-                &schema,
-                obj,
-                &mut new_attrs,
-                ctx,
-                &mut tr,
-                &mut intents,
-            )?;
-        }
-        "delete" => {
-            check_allowed_keys(obj, op, &["op", "ids"])?;
-            op_delete(doc, id_list, obj, &mut tr)?;
-        }
-        "split" => {
-            check_allowed_keys(obj, op, &["op", "before", "into"])?;
-            op_split(doc, id_list, &schema, obj, &mut new_attrs, ctx, &mut tr)?;
-        }
-        "join" => {
-            check_allowed_keys(obj, op, &["op", "first", "second", "separator"])?;
-            op_join(doc, id_list, &schema, obj, &mut tr)?;
-        }
-        "rewrite" => {
-            check_allowed_keys(obj, op, &["op", "content"])?;
-            let content_xml = obj
-                .get("content")
-                .and_then(Value::as_str)
-                .ok_or_else(|| Error::Type("rewrite edit missing \"content\"".into()))?;
-            rewrite::run_rewrite(
-                doc,
-                id_list,
-                &schema,
-                content_xml,
-                &mut new_attrs,
-                ctx,
-                &mut tr,
-            )?;
-        }
-        other => {
-            return Err(Error::Other(format!("unsupported edit op: {other}")));
+        EditOp::Replace {
+            in_block,
+            content,
+            target,
+        } => op_replace(
+            doc,
+            id_list,
+            &schema,
+            in_block,
+            content,
+            target.as_ref(),
+            ctx,
+            &mut tr,
+            &mut matches,
+        )?,
+        EditOp::Mark {
+            in_block,
+            target,
+            mark,
+            action,
+        } => op_mark(
+            doc,
+            id_list,
+            &schema,
+            in_block,
+            target,
+            mark,
+            action,
+            ctx,
+            &mut tr,
+            &mut matches,
+        )?,
+        EditOp::Set {
+            ids,
+            node_type,
+            attrs,
+        } => op_set(
+            doc,
+            id_list,
+            &schema,
+            ids,
+            node_type.as_deref(),
+            attrs,
+            &mut new_attrs,
+            ctx,
+            &mut tr,
+            &mut intents,
+        )?,
+        EditOp::Insert { at, id, content } => op_insert(
+            doc,
+            id_list,
+            &schema,
+            *at,
+            id,
+            content,
+            &mut new_attrs,
+            ctx,
+            &mut tr,
+            &mut intents,
+        )?,
+        EditOp::Delete { ids } => op_delete(doc, id_list, ids, &mut tr)?,
+        EditOp::Split { before, into } => op_split(
+            doc,
+            id_list,
+            &schema,
+            before,
+            into,
+            &mut new_attrs,
+            ctx,
+            &mut tr,
+        )?,
+        EditOp::Join {
+            first,
+            second,
+            separator,
+        } => op_join(
+            doc,
+            id_list,
+            &schema,
+            first,
+            second,
+            separator.as_deref(),
+            &mut tr,
+        )?,
+        EditOp::Rewrite { content } => {
+            rewrite::run_rewrite(doc, id_list, &schema, content, &mut new_attrs, ctx, &mut tr)?
         }
     }
 
@@ -416,33 +680,23 @@ fn run_edit(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "typed op execution receives parsed EditOp fields directly"
+)]
 fn op_replace<'a>(
     doc: &Node<'a>,
     id_list: &IdList,
     schema: &Schema,
-    obj: &json::Map,
+    block_id_str: &str,
+    content: &str,
+    target: Option<&FindTarget>,
     ctx: ParseContext<'_>,
     tr: &mut Transform<'a>,
     matches: &mut Vec<(usize, usize)>,
 ) -> Result<()> {
-    let block_id_str = obj
-        .get("in")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Type("replace edit missing \"in\"".into()))?;
-    let content = obj
-        .get("content")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Type("replace edit missing \"content\"".into()))?;
-    let find = obj.get("find").and_then(Value::as_str);
-    let nth = parse_optional_nth(obj.get("nth"))?;
-    if find.is_none() && nth.is_some() {
-        return Err(Error::Other(
-            "replace edit \"nth\" requires \"find\"".into(),
-        ));
-    }
-
-    let hit = if let Some(needle) = find {
-        let hit = find::find_match(doc, id_list, block_id_str, needle, nth)?;
+    let hit = if let Some(target) = target {
+        let hit = find::find_match(doc, id_list, block_id_str, &target.find, target.nth)?;
         matches.push((hit.pos + 1 + hit.start, hit.pos + 1 + hit.end));
         hit
     } else {
@@ -451,7 +705,8 @@ fn op_replace<'a>(
         hit
     };
 
-    let trim = if find.is_none() && hit.block.node_type().whitespace() != tarnish::Whitespace::Pre {
+    let trim = if target.is_none() && hit.block.node_type().whitespace() != tarnish::Whitespace::Pre
+    {
         TrimMode::Trim
     } else {
         TrimMode::Preserve
@@ -508,34 +763,23 @@ fn refuse_excluding_marks(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "typed op execution receives parsed EditOp fields directly"
+)]
 fn op_mark<'a>(
     doc: &Node<'a>,
     id_list: &IdList,
     schema: &Schema,
-    obj: &json::Map,
+    block_id_str: &str,
+    target: &FindTarget,
+    mark_name: &str,
+    action: &MarkAction,
     ctx: ParseContext<'_>,
     tr: &mut Transform<'a>,
     matches: &mut Vec<(usize, usize)>,
 ) -> Result<()> {
-    let block_id_str = obj
-        .get("in")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Type("mark edit missing \"in\"".into()))?;
-    let needle = obj
-        .get("find")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Type("mark edit missing \"find\"".into()))?;
-    let action = obj
-        .get("action")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Type("mark edit missing \"action\"".into()))?;
-    let mark_name = obj
-        .get("mark")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Type("mark edit missing \"mark\"".into()))?;
-    let nth = parse_optional_nth(obj.get("nth"))?;
-
-    let hit = find::find_match(doc, id_list, block_id_str, needle, nth)?;
+    let hit = find::find_match(doc, id_list, block_id_str, &target.find, target.nth)?;
     let from = hit.pos + 1 + hit.start;
     let to = hit.pos + 1 + hit.end;
     matches.push((from, to));
@@ -553,13 +797,12 @@ fn op_mark<'a>(
     }
 
     match action {
-        "add" => {
-            let entries = parse_attr_entries(obj.get("attrs"))?;
+        MarkAction::Add { attrs } => {
             let attr_map = xml_parse::build_attrs_map(
                 &mark_type.spec().attrs,
                 TypeKind::Mark,
                 mark_type.name(),
-                &entries,
+                attrs,
                 IdAttr::Keep,
                 None,
                 ctx.attr_schemas,
@@ -575,52 +818,34 @@ fn op_mark<'a>(
             tr.add_mark(from, to, &mark)?;
             Ok(())
         }
-        "remove" => {
-            if obj.get("attrs").is_some_and(|v| !v.is_null()) {
-                return Err(Error::Other("mark remove does not take \"attrs\"".into()));
-            }
+        MarkAction::Remove => {
             tr.remove_mark(from, to, Some(MarkMatch::Type(mark_type)))?;
             Ok(())
         }
-        other => Err(Error::Other(format!("invalid mark action \"{other}\""))),
     }
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "internal op dispatcher mirrors edit state without extra wrapper churn"
+    reason = "typed op execution receives parsed EditOp fields directly"
 )]
 fn op_set<'a>(
     doc: &Node<'a>,
     id_list: &IdList,
     schema: &Schema,
-    obj: &json::Map,
+    ids: &[String],
+    new_type_name: Option<&str>,
+    entries: &[(String, String)],
     new_attrs: &mut NewBlockAttrs,
     ctx: ParseContext<'_>,
     tr: &mut Transform<'a>,
     intents: &mut Vec<Option<StepIntent>>,
 ) -> Result<()> {
-    let ids_arr = obj
-        .get("ids")
-        .and_then(Value::as_array)
-        .ok_or_else(|| Error::Type("set edit missing ids".into()))?;
-    if ids_arr.is_empty() {
-        return Err(Error::Other("set names no blocks".into()));
-    }
-    let new_type_name = obj.get("type").and_then(Value::as_str);
-    let entries = parse_attr_entries(obj.get("attrs"))?;
-    if new_type_name.is_none() && entries.is_empty() {
-        return Err(Error::Other("set takes a type, attributes, or both".into()));
-    }
-
     let mut seen: FxHashSet<&str> =
-        FxHashSet::with_capacity_and_hasher(ids_arr.len(), Default::default());
-    let mut located = Vec::with_capacity(ids_arr.len());
-    for value in ids_arr {
-        let id_str = value
-            .as_str()
-            .ok_or_else(|| Error::Type("set id must be a string".into()))?;
-        if !seen.insert(id_str) {
+        FxHashSet::with_capacity_and_hasher(ids.len(), Default::default());
+    let mut located = Vec::with_capacity(ids.len());
+    for id_str in ids {
+        if !seen.insert(id_str.as_str()) {
             return Err(Error::Other(format!("{id_str} set twice in the same set")));
         }
         located.push(find::locate_block(doc, id_list, id_str)?);
@@ -639,7 +864,7 @@ fn op_set<'a>(
             &target_type.spec().attrs,
             TypeKind::Node,
             target_type.name(),
-            &entries,
+            entries,
             IdAttr::Keep,
             Some((target_type.name(), ctx.xml_opts)),
             ctx.attr_schemas,
@@ -721,31 +946,20 @@ fn op_set<'a>(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "internal op dispatcher mirrors edit state without extra wrapper churn"
+    reason = "typed op execution receives parsed EditOp fields directly"
 )]
 fn op_insert<'a>(
     doc: &Node<'a>,
     id_list: &IdList,
     schema: &Schema,
-    obj: &json::Map,
+    at: InsertAt,
+    id_str: &str,
+    content_xml: &str,
     new_attrs: &mut NewBlockAttrs,
     ctx: ParseContext<'_>,
     tr: &mut Transform<'a>,
     intents: &mut Vec<Option<StepIntent>>,
 ) -> Result<()> {
-    let at = obj
-        .get("at")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Type("insert edit missing \"at\"".into()))?;
-    let id_str = obj
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Type("insert edit missing \"id\"".into()))?;
-    let content_xml = obj
-        .get("content")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Type("insert edit missing \"content\"".into()))?;
-
     let blocks = xml_parse::parse_block_nodes(schema, content_xml, new_attrs, ctx)?;
     if blocks.is_empty() {
         return Err(Error::Other("insert content is empty".into()));
@@ -753,9 +967,9 @@ fn op_insert<'a>(
     let fragment = Fragment::from_array(blocks);
     let target = find::locate_block(doc, id_list, id_str)?;
     let insert_pos = match at {
-        "before" => target.pos,
-        "after" => target.pos + target.node.node_size(),
-        "start" | "end" => {
+        InsertAt::Before => target.pos,
+        InsertAt::After => target.pos + target.node.node_size(),
+        InsertAt::Start | InsertAt::End => {
             if !is_container(&target.node.node_type()) {
                 return Err(Error::Other(format!(
                     "{id_str} holds no blocks; use before or after"
@@ -764,13 +978,17 @@ fn op_insert<'a>(
             let inside = doc.resolve(target.pos + 1)?;
             let count = target.node.child_count();
             let depth = inside.depth();
-            let mut chosen = if at == "end" {
+            let mut chosen = if at == InsertAt::End {
                 inside.pos_at_index(count, depth)
             } else {
                 inside.pos_at_index(0, depth)
             };
             for step in 0..=count {
-                let idx = if at == "end" { count - step } else { step };
+                let idx = if at == InsertAt::End {
+                    count - step
+                } else {
+                    step
+                };
                 if target
                     .node
                     .can_replace(idx, idx, &fragment, 0, fragment.child_count())?
@@ -780,9 +998,6 @@ fn op_insert<'a>(
                 }
             }
             chosen
-        }
-        other => {
-            return Err(Error::Other(format!("invalid insert at \"{other}\"")));
         }
     };
 
@@ -797,7 +1012,7 @@ fn op_insert<'a>(
         },
         "insert blocks",
     )?;
-    if at == "before" {
+    if at == InsertAt::Before {
         intents.push(Some(StepIntent::Before));
     }
     Ok(())
@@ -806,24 +1021,14 @@ fn op_insert<'a>(
 fn op_delete<'a>(
     doc: &Node<'a>,
     id_list: &IdList,
-    obj: &json::Map,
+    ids: &[String],
     tr: &mut Transform<'a>,
 ) -> Result<()> {
-    let ids_arr = obj
-        .get("ids")
-        .and_then(Value::as_array)
-        .ok_or_else(|| Error::Type("delete edit missing ids".into()))?;
-    if ids_arr.is_empty() {
-        return Err(Error::Other("delete names no blocks".into()));
-    }
     let mut seen: FxHashSet<&str> =
-        FxHashSet::with_capacity_and_hasher(ids_arr.len(), Default::default());
-    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(ids_arr.len());
-    for value in ids_arr {
-        let id_str = value
-            .as_str()
-            .ok_or_else(|| Error::Type("delete id must be a string".into()))?;
-        if !seen.insert(id_str) {
+        FxHashSet::with_capacity_and_hasher(ids.len(), Default::default());
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(ids.len());
+    for id_str in ids {
+        if !seen.insert(id_str.as_str()) {
             return Err(Error::Other(format!(
                 "{id_str} listed twice in the same delete"
             )));
@@ -869,24 +1074,20 @@ fn op_delete<'a>(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "typed op execution receives parsed EditOp fields directly"
+)]
 fn op_split<'a>(
     doc: &Node<'a>,
     id_list: &IdList,
     schema: &Schema,
-    obj: &json::Map,
+    before_str: &str,
+    into_xml: &str,
     new_attrs: &mut NewBlockAttrs,
     ctx: ParseContext<'_>,
     tr: &mut Transform<'a>,
 ) -> Result<()> {
-    let before_str = obj
-        .get("before")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Type("split edit missing \"before\"".into()))?;
-    let into_xml = obj
-        .get("into")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Type("split edit missing \"into\"".into()))?;
-
     let target = find::locate_block(doc, id_list, before_str)?;
     let resolved = doc.resolve(target.pos)?;
     if resolved.depth() == 0 {
@@ -935,19 +1136,11 @@ fn op_join<'a>(
     doc: &Node<'a>,
     id_list: &IdList,
     schema: &Schema,
-    obj: &json::Map,
+    first_str: &str,
+    second_str: &str,
+    separator: Option<&str>,
     tr: &mut Transform<'a>,
 ) -> Result<()> {
-    let first_str = obj
-        .get("first")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Type("join edit missing \"first\"".into()))?;
-    let second_str = obj
-        .get("second")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Type("join edit missing \"second\"".into()))?;
-    let separator = obj.get("separator").and_then(Value::as_str);
-
     let first = find::locate_block(doc, id_list, first_str)?;
     let second = find::locate_block(doc, id_list, second_str)?;
     if first.pos + first.node.node_size() != second.pos

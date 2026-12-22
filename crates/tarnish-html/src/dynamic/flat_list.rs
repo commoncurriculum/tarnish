@@ -2,23 +2,23 @@
 //!
 //! Replicates `tiptap-extension-flat-list`'s `JoinListDOMSerializer(..., "getHTML")` and
 //! `tiptap-extension-trailing-break`'s `addTrailingBreaks` directly from the ProseMirror AST
-//! without intermediate DOM trees or regex post-processing.
+//! without intermediate DOM trees or regex post-processing. All HTML elements are emitted through
+//! [`HtmlWriter`] using validated [`HtmlTagName`] and [`CssValue`] types.
 
 use rustc_hash::FxHashMap;
 use tarnish::chunk::Kind;
 use tarnish::js::stack;
 use tarnish::{Error, Node, Result, Value, Whitespace};
 
-use crate::names::is_element_local_name;
-use crate::serialize::escape_attribute;
+use crate::HtmlWriter;
 
-use super::to_dom::is_valid_css_style_value;
+use super::safe_names::{CssValue, HtmlTagName};
 
 /// Configuration for a single flat-list item node type.
 #[derive(Clone, Debug)]
 pub(crate) struct FlatListSpec {
-    pub tag: Box<str>,
-    pub list_style_type: Box<str>,
+    pub tag: HtmlTagName,
+    pub list_style_type: CssValue,
     pub is_task: bool,
 }
 
@@ -49,26 +49,18 @@ impl HtmlOptions {
                 let entry_obj = entry
                     .as_object()
                     .ok_or_else(|| Error::Type("flatLists entry must be an object".into()))?;
-                let tag = entry_obj
+                let tag_raw = entry_obj
                     .get("tag")
                     .and_then(Value::as_str)
                     .ok_or_else(|| Error::Type("flatLists entry missing \"tag\"".into()))?;
-                if !is_element_local_name(tag) {
-                    return Err(Error::Range(format!(
-                        "flatLists tag \"{tag}\" is not a valid HTML element name"
-                    )));
-                }
-                let list_style_type = entry_obj
+                let tag = HtmlTagName::parse(tag_raw)?;
+                let style_raw = entry_obj
                     .get("listStyleType")
                     .and_then(Value::as_str)
                     .ok_or_else(|| {
                         Error::Type("flatLists entry missing \"listStyleType\"".into())
                     })?;
-                if !is_valid_css_style_value(list_style_type) {
-                    return Err(Error::Range(format!(
-                        "flatLists listStyleType \"{list_style_type}\" is not a valid CSS value"
-                    )));
-                }
+                let list_style_type = CssValue::parse(style_raw)?;
                 let is_task = entry_obj
                     .get("task")
                     .and_then(Value::as_bool)
@@ -76,8 +68,8 @@ impl HtmlOptions {
                 flat_lists.insert(
                     node_name.to_string(),
                     FlatListSpec {
-                        tag: tag.into(),
-                        list_style_type: list_style_type.into(),
+                        tag,
+                        list_style_type,
                         is_task,
                     },
                 );
@@ -134,8 +126,8 @@ pub(crate) fn needs_trailing_break(node: &Node<'_>) -> Result<bool> {
 
 struct ListBlock {
     node_name: String,
-    tag: Box<str>,
-    list_style_type: Box<str>,
+    tag: HtmlTagName,
+    list_style_type: CssValue,
     is_task: bool,
     items: Vec<ListItem>,
 }
@@ -220,9 +212,6 @@ impl FlatListJoiner {
             items: vec![item],
         });
 
-        // Nest under the previous indent level's last list item when one exists; otherwise emit as
-        // a sibling root list while preserving `last_lists[0..indent]` intact (matches JS
-        // `if (indent > 0 && lastLists[indent - 1] !== undefined)`).
         if indent > 0
             && let Some(&parent_list_id) = self.last_lists.get(&(indent - 1))
             && let Some(parent_item) = self.blocks[parent_list_id].items.last_mut()
@@ -237,61 +226,79 @@ impl FlatListJoiner {
         Ok(())
     }
 
-    pub(crate) fn flush_into(&mut self, out: &mut String) {
+    pub(crate) fn flush_into(&mut self, out: &mut String) -> Result<()> {
+        let mut writer = HtmlWriter::new();
         for &root_id in &self.roots {
-            self.write_block(root_id, out);
+            self.write_block(root_id, &mut writer)?;
         }
+        out.push_str(&writer.finish());
         self.blocks.clear();
         self.roots.clear();
         self.last_lists.clear();
+        Ok(())
     }
 
-    fn write_block(&self, block_id: usize, out: &mut String) {
+    fn write_block(&self, block_id: usize, writer: &mut HtmlWriter) -> Result<()> {
         stack::grow(|| {
             let block = &self.blocks[block_id];
-            out.push('<');
-            out.push_str(&block.tag);
+            let style = format!(
+                "margin-bottom: 0; list-style-type: {};",
+                block.list_style_type.as_str()
+            );
+            let mut list_attrs: Vec<(&str, &str)> = Vec::with_capacity(2);
             if block.is_task {
-                out.push_str(" data-task-list=\"\"");
+                list_attrs.push(("data-task-list", ""));
             }
-            out.push_str(" style=\"margin-bottom: 0; list-style-type: ");
-            escape_attribute(out, &block.list_style_type);
-            out.push_str(";\">");
+            list_attrs.push(("style", &style));
 
-            for item in &block.items {
-                if block.is_task {
-                    out.push_str("<li");
-                    if item.checked {
-                        out.push_str(" data-checked=\"\"");
+            writer.write_element(block.tag.as_str(), &list_attrs, |writer| {
+                for item in &block.items {
+                    if block.is_task {
+                        let mut li_attrs: Vec<(&str, &str)> = Vec::with_capacity(2);
+                        if item.checked {
+                            li_attrs.push(("data-checked", ""));
+                        }
+                        li_attrs.push(("style", "position: relative;"));
+                        writer.write_element("li", &li_attrs, |writer| {
+                            writer.write_element(
+                                "label",
+                                &[(
+                                    "style",
+                                    "position: absolute; left: -20px; top: 0; user-select: none;",
+                                )],
+                                |writer| {
+                                    let mut input_attrs: Vec<(&str, &str)> = Vec::with_capacity(4);
+                                    input_attrs.push(("type", "checkbox"));
+                                    input_attrs.push(("disabled", ""));
+                                    if item.checked {
+                                        input_attrs.push(("checked", ""));
+                                    }
+                                    input_attrs.push(("aria-label", &item.aria_label));
+                                    writer.write_void_element("input", &input_attrs);
+                                    writer.write_element("span", &[], |_| Ok(()))
+                                },
+                            )?;
+                            writer.write_element("div", &[], |writer| {
+                                writer.write_raw_html(&item.inline_html);
+                                for &nested_id in &item.nested {
+                                    self.write_block(nested_id, writer)?;
+                                }
+                                Ok(())
+                            })
+                        })?;
+                    } else {
+                        writer.write_element("li", &[], |writer| {
+                            writer.write_raw_html(&item.inline_html);
+                            for &nested_id in &item.nested {
+                                self.write_block(nested_id, writer)?;
+                            }
+                            Ok(())
+                        })?;
                     }
-                    out.push_str(
-                        " style=\"position: relative;\"><label style=\"position: absolute; left: -20px; top: 0; user-select: none;\"><input type=\"checkbox\" disabled=\"\"",
-                    );
-                    if item.checked {
-                        out.push_str(" checked=\"\"");
-                    }
-                    out.push_str(" aria-label=\"");
-                    escape_attribute(out, &item.aria_label);
-                    out.push_str("\"><span></span></label><div>");
-                    out.push_str(&item.inline_html);
-                    for &nested_id in &item.nested {
-                        self.write_block(nested_id, out);
-                    }
-                    out.push_str("</div></li>");
-                } else {
-                    out.push_str("<li>");
-                    out.push_str(&item.inline_html);
-                    for &nested_id in &item.nested {
-                        self.write_block(nested_id, out);
-                    }
-                    out.push_str("</li>");
                 }
-            }
-
-            out.push_str("</");
-            out.push_str(&block.tag);
-            out.push('>');
-        });
+                Ok(())
+            })
+        })
     }
 }
 

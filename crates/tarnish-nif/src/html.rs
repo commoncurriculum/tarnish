@@ -7,8 +7,9 @@ use tarnish::{Node, Value, json};
 use tarnish_articulated::ArticulatedPolicy;
 use tarnish_html::DynamicHtml;
 
-use crate::prosemirror::SchemaResource;
-use crate::term::{Reader, Unread, Writer};
+use crate::budget::BudgetedEnv;
+use crate::prosemirror::{Answer, SchemaResource};
+use crate::term::{Reader, Unread};
 
 rustler::atoms! {
     ok,
@@ -60,23 +61,22 @@ impl JsonInput {
 
 #[rustler::nif(schedule = "DirtyCpu")]
 fn html_compile<'a>(env: Env<'a>, spec: Term<'a>) -> NifResult<Term<'a>> {
-    let mut reader = Reader::new(usize::MAX);
-    let Ok(input) = JsonInput::read(&mut reader, spec, usize::MAX) else {
-        return Err(rustler::Error::BadArg);
-    };
-    let val = match input.into_value() {
-        Ok(val) => val,
-        Err(err) => return Ok((error(), err).encode(env)),
-    };
-    let engine = match DynamicHtml::from_json(&val) {
-        Ok(compiled) => compiled,
-        Err(err) => return Ok((error(), err.to_string()).encode(env)),
-    };
-    let policy = match ArticulatedPolicy::from_spec(&val) {
-        Ok(policy) => policy,
-        Err(err) => return Ok((error(), err.to_string()).encode(env)),
-    };
-    Ok((ok(), ResourceArc::new(HtmlResource { engine, policy })).encode(env))
+    BudgetedEnv::dirty(env, |ctx| {
+        let input = ctx.read_json_input(spec)?;
+        let val = match input.into_value() {
+            Ok(val) => val,
+            Err(err) => return Ok(ctx.error(err)),
+        };
+        let engine = match DynamicHtml::from_json(&val) {
+            Ok(compiled) => compiled,
+            Err(err) => return Ok(ctx.error(err.to_string())),
+        };
+        let policy = match ArticulatedPolicy::from_spec(&val) {
+            Ok(policy) => policy,
+            Err(err) => return Ok(ctx.error(err.to_string())),
+        };
+        Ok(ctx.ok(ResourceArc::new(HtmlResource { engine, policy })))
+    })
 }
 
 #[rustler::nif]
@@ -85,26 +85,31 @@ fn html_schema<'a>(env: Env<'a>, html: ResourceArc<HtmlResource>) -> Term<'a> {
 }
 
 #[rustler::nif]
-fn html_parse<'a>(env: Env<'a>, html: ResourceArc<HtmlResource>, input: &str) -> Term<'a> {
-    if input.len() > crate::LIGHT.weight {
-        return crate::dirty(env);
-    }
-    crate::light(env, || do_parse(env, &html.engine, input))
+fn html_parse<'a>(
+    env: Env<'a>,
+    html: ResourceArc<HtmlResource>,
+    input: &str,
+) -> NifResult<Term<'a>> {
+    BudgetedEnv::normal(env, |ctx| do_parse(ctx, &html.engine, input))
 }
 
 #[rustler::nif(schedule = "DirtyCpu")]
-fn html_parse_dirty<'a>(env: Env<'a>, html: ResourceArc<HtmlResource>, input: &str) -> Term<'a> {
-    do_parse(env, &html.engine, input)
+fn html_parse_dirty<'a>(
+    env: Env<'a>,
+    html: ResourceArc<HtmlResource>,
+    input: &str,
+) -> NifResult<Term<'a>> {
+    BudgetedEnv::dirty(env, |ctx| do_parse(ctx, &html.engine, input))
 }
 
-fn do_parse<'a>(env: Env<'a>, engine: &DynamicHtml, input: &str) -> Term<'a> {
+fn do_parse<'a>(ctx: &mut BudgetedEnv<'a>, engine: &DynamicHtml, input: &str) -> Answer<'a> {
+    ctx.charge_html_input(input)?;
     match engine.parse_html(input) {
         Ok(doc) => {
-            let mut writer = Writer::new(env);
-            let term = writer.fields(doc.view());
-            (ok(), term).encode(env)
+            let term = ctx.write_node_fields(&doc)?;
+            Ok(ctx.ok(term))
         }
-        Err(err) => (error(), err.to_string()).encode(env),
+        Err(err) => Ok(ctx.error(err.to_string())),
     }
 }
 
@@ -114,15 +119,7 @@ fn html_serialize<'a>(
     html: ResourceArc<HtmlResource>,
     doc_term: Term<'a>,
 ) -> NifResult<Term<'a>> {
-    crate::light(env, || {
-        let mut reader = Reader::new(crate::LIGHT.weight);
-        let input = match JsonInput::read(&mut reader, doc_term, crate::LIGHT.weight) {
-            Ok(val) => val,
-            Err(Unread::Heavy) => return Ok(crate::dirty(env)),
-            Err(Unread::NotJson) => return Err(rustler::Error::BadArg),
-        };
-        Ok(do_serialize(env, &html.engine, input))
-    })
+    BudgetedEnv::normal(env, |ctx| do_serialize(ctx, &html.engine, doc_term))
 }
 
 #[rustler::nif(schedule = "DirtyCpu")]
@@ -131,11 +128,31 @@ fn html_serialize_dirty<'a>(
     html: ResourceArc<HtmlResource>,
     doc_term: Term<'a>,
 ) -> NifResult<Term<'a>> {
-    let mut reader = Reader::new(usize::MAX);
-    let Ok(input) = JsonInput::read(&mut reader, doc_term, usize::MAX) else {
-        return Err(rustler::Error::BadArg);
+    BudgetedEnv::dirty(env, |ctx| do_serialize(ctx, &html.engine, doc_term))
+}
+
+fn do_serialize<'a>(
+    ctx: &mut BudgetedEnv<'a>,
+    engine: &DynamicHtml,
+    doc_term: Term<'a>,
+) -> Answer<'a> {
+    let input = ctx.read_json_input(doc_term)?;
+    let val = match input.into_value() {
+        Ok(val) => val,
+        Err(err) => return Ok(ctx.error(err)),
     };
-    Ok(do_serialize(env, &html.engine, input))
+    let doc = match Node::from_json(engine.schema(), &val) {
+        Ok(doc) => doc,
+        Err(err) => return Ok(ctx.error(err.to_string())),
+    };
+    ctx.charge_html(&doc)?;
+    match engine.to_html(&doc) {
+        Ok(out) => {
+            let encoded = ctx.write_string(out)?;
+            Ok(ctx.ok(encoded))
+        }
+        Err(err) => Ok(ctx.error(err.to_string())),
+    }
 }
 
 #[rustler::nif(schedule = "DirtyCpu")]
@@ -175,16 +192,4 @@ fn html_serialize_batch<'a>(
         })
         .collect();
     Ok(terms.encode(env))
-}
-
-fn do_serialize<'a>(env: Env<'a>, engine: &DynamicHtml, input: JsonInput) -> Term<'a> {
-    let result = input.into_value().and_then(|val| {
-        Node::from_json(engine.schema(), &val)
-            .and_then(|doc| engine.to_html(&doc))
-            .map_err(|err| err.to_string())
-    });
-    match result {
-        Ok(out) => (ok(), out).encode(env),
-        Err(err) => (error(), err).encode(env),
-    }
 }

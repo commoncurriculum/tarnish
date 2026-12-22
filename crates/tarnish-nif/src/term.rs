@@ -46,6 +46,10 @@ impl Reader {
         }
     }
 
+    pub(crate) fn left(&self) -> usize {
+        self.left
+    }
+
     pub fn read(&mut self, term: Term) -> Result<Value, Unread> {
         let mut value = Value::Null;
         self.read_into(term, &mut value)?;

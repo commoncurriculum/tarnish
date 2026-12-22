@@ -8,6 +8,7 @@
 
 mod flat_list;
 mod parse_dom;
+mod safe_names;
 mod to_dom;
 
 use std::collections::HashMap;
@@ -160,7 +161,7 @@ impl DynamicHtml {
             }
 
             if !joiner.is_empty() {
-                joiner.flush_into(&mut out);
+                joiner.flush_into(&mut out)?;
             }
 
             if !node_type.is_leaf() && !node_type.inline_content() {
@@ -178,7 +179,7 @@ impl DynamicHtml {
         }
 
         if !joiner.is_empty() {
-            joiner.flush_into(&mut out);
+            joiner.flush_into(&mut out)?;
         }
 
         Ok(out)

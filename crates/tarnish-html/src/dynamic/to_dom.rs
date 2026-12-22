@@ -11,10 +11,11 @@ use tarnish::js::stack;
 use tarnish::{Error, Mark, Node, Result, Schema, Value, json};
 
 use crate::HtmlNode;
-use crate::names::NameKind;
+
+use super::safe_names::{CssPropName, CssValue, HtmlAttrName, HtmlTagName};
 
 // ---------------------------------------------------------------------------
-// Attribute path lookup & CSS / tag validation
+// Attribute path lookup
 // ---------------------------------------------------------------------------
 
 fn resolve_attr_path(attrs: &tarnish::Attrs<'_>, path: &str) -> Option<Value> {
@@ -57,43 +58,13 @@ fn value_to_display_string(val: &Value) -> String {
     }
 }
 
-fn is_valid_css_property_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// Validates a single inline CSS property value, rejecting declaration terminators (`;`),
-/// blocks (`{`, `}`), escapes (`\`), quotes, comments, and `url(` / `expression(` / `@import`
-/// injections.
-pub(crate) fn is_valid_css_style_value(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    for ch in trimmed.chars() {
-        if ch.is_control() || matches!(ch, ';' | '{' | '}' | '\\' | '"' | '\'' | '<' | '>') {
-            return false;
-        }
-    }
-    if trimmed.contains("/*") || trimmed.contains("*/") {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.contains("url(") || lower.contains("expression(") || lower.contains("@import") {
-        return false;
-    }
-    true
-}
-
 // ---------------------------------------------------------------------------
 // toDOM templates
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
 enum TagTemplate {
-    Literal(Box<str>),
+    Literal(HtmlTagName),
     Interpolated {
         prefix: Box<str>,
         attr: Box<str>,
@@ -116,13 +87,12 @@ impl TagTemplate {
                 });
             }
         }
-        NameKind::Element.validate(raw)?;
-        Ok(Self::Literal(raw.into()))
+        Ok(Self::Literal(HtmlTagName::parse(raw)?))
     }
 
     fn render<'a>(&self, attrs: &tarnish::Attrs<'a>) -> Result<Cow<'a, str>> {
         match self {
-            Self::Literal(tag) => Ok(Cow::Owned(tag.to_string())),
+            Self::Literal(tag) => Ok(Cow::Owned(tag.as_str().to_owned())),
             Self::Interpolated {
                 prefix,
                 attr,
@@ -133,9 +103,8 @@ impl TagTemplate {
                     .map(|v| v.to_js_string())
                     .transpose()?
                     .unwrap_or(Cow::Borrowed(""));
-                let tag = format!("{prefix}{val}{suffix}");
-                NameKind::Element.validate(&tag)?;
-                Ok(Cow::Owned(tag))
+                let tag = HtmlTagName::parse(&format!("{prefix}{val}{suffix}"))?;
+                Ok(Cow::Owned(tag.as_str().to_owned()))
             }
         }
     }
@@ -144,12 +113,12 @@ impl TagTemplate {
 #[derive(Clone)]
 enum StyleSource {
     Attr(Box<str>),
-    Literal(Box<str>),
+    Literal(CssValue),
 }
 
 #[derive(Clone)]
 struct StyleEntry {
-    property: Box<str>,
+    property: CssPropName,
     source: StyleSource,
 }
 
@@ -182,22 +151,22 @@ struct OmitRules {
 #[derive(Clone)]
 enum AttrTemplate {
     Static {
-        name: Box<str>,
+        name: HtmlAttrName,
         value: Value,
     },
     FromAttr {
-        name: Box<str>,
+        name: HtmlAttrName,
         attr: Box<str>,
         format: AttrFormat,
         null_policy: NullPolicy,
         omit: OmitRules,
     },
     Style {
-        name: Box<str>,
+        name: HtmlAttrName,
         entries: Box<[StyleEntry]>,
     },
     Conditional {
-        name: Box<str>,
+        name: HtmlAttrName,
         attr: Box<str>,
         equals: Option<Value>,
         then_val: Option<Value>,
@@ -211,7 +180,7 @@ impl AttrTemplate {
             Self::Static { name, value } => {
                 if !value.is_null() {
                     out.set(
-                        Cow::Owned(name.to_string()),
+                        Cow::Owned(name.as_str().to_owned()),
                         AttrValue::Owned(value.clone()),
                     );
                 }
@@ -239,13 +208,19 @@ impl AttrTemplate {
                         }
                         _ => clamp.default.to_string(),
                     };
-                    out.set(Cow::Owned(name.to_string()), AttrValue::from(chosen));
+                    out.set(
+                        Cow::Owned(name.as_str().to_owned()),
+                        AttrValue::from(chosen),
+                    );
                     return Ok(());
                 }
 
                 let Some(val) = val.filter(|v| !v.is_null()) else {
                     if *null_policy == NullPolicy::EmptyString {
-                        out.set(Cow::Owned(name.to_string()), AttrValue::from(String::new()));
+                        out.set(
+                            Cow::Owned(name.as_str().to_owned()),
+                            AttrValue::from(String::new()),
+                        );
                     }
                     return Ok(());
                 };
@@ -263,17 +238,20 @@ impl AttrTemplate {
                 match format {
                     AttrFormat::Json => {
                         let encoded = json::to_string(&val);
-                        out.set(Cow::Owned(name.to_string()), AttrValue::from(encoded));
+                        out.set(
+                            Cow::Owned(name.as_str().to_owned()),
+                            AttrValue::from(encoded),
+                        );
                     }
                     AttrFormat::Raw => {
-                        out.set(Cow::Owned(name.to_string()), AttrValue::Owned(val));
+                        out.set(Cow::Owned(name.as_str().to_owned()), AttrValue::Owned(val));
                     }
                     AttrFormat::ClampEnum(_) => unreachable!("handled above"),
                 }
             }
             Self::Style { name, entries } => {
                 let mut has_dynamic_value = false;
-                let mut parts: Vec<(&str, String)> = Vec::with_capacity(entries.len());
+                let mut parts: Vec<(&str, CssValue)> = Vec::with_capacity(entries.len());
                 for entry in entries.iter() {
                     match &entry.source {
                         StyleSource::Attr(attr) => {
@@ -281,14 +259,14 @@ impl AttrTemplate {
                                 && !val.is_null()
                             {
                                 let text = value_to_display_string(&val);
-                                if is_valid_css_style_value(&text) {
+                                if let Some(safe) = CssValue::try_parse(&text) {
                                     has_dynamic_value = true;
-                                    parts.push((&entry.property, text));
+                                    parts.push((entry.property.as_str(), safe));
                                 }
                             }
                         }
                         StyleSource::Literal(lit) => {
-                            parts.push((&entry.property, lit.to_string()));
+                            parts.push((entry.property.as_str(), lit.clone()));
                         }
                     }
                 }
@@ -303,9 +281,9 @@ impl AttrTemplate {
                         }
                         css.push_str(prop);
                         css.push_str(": ");
-                        css.push_str(&val);
+                        css.push_str(val.as_str());
                     }
-                    out.set(Cow::Owned(name.to_string()), AttrValue::from(css));
+                    out.set(Cow::Owned(name.as_str().to_owned()), AttrValue::from(css));
                 }
             }
             Self::Conditional {
@@ -321,7 +299,7 @@ impl AttrTemplate {
                     && !value.is_null()
                 {
                     out.set(
-                        Cow::Owned(name.to_string()),
+                        Cow::Owned(name.as_str().to_owned()),
                         AttrValue::Owned(value.clone()),
                     );
                 }
@@ -616,8 +594,8 @@ impl SpecTemplateKind {
     }
 }
 
-fn compile_attr_template(name: &str, value: &Value) -> Result<AttrTemplate> {
-    NameKind::Attribute.validate(name)?;
+fn compile_attr_template(raw_name: &str, value: &Value) -> Result<AttrTemplate> {
+    let name = HtmlAttrName::parse(raw_name)?;
     if let Some(obj) = value.as_object() {
         if let Some(attr) = obj.get("$attr").and_then(Value::as_str) {
             let format = if let Some(clamp_obj) = obj.get("clampEnum").and_then(Value::as_object) {
@@ -657,7 +635,7 @@ fn compile_attr_template(name: &str, value: &Value) -> Result<AttrTemplate> {
             };
 
             return Ok(AttrTemplate::FromAttr {
-                name: name.into(),
+                name,
                 attr: attr.into(),
                 format,
                 null_policy,
@@ -677,11 +655,7 @@ fn compile_attr_template(name: &str, value: &Value) -> Result<AttrTemplate> {
         if let Some(style_obj) = obj.get("$style").and_then(Value::as_object) {
             let mut entries = Vec::with_capacity(style_obj.len());
             for (prop, entry_val) in style_obj {
-                if !is_valid_css_property_name(prop.as_str()) {
-                    return Err(Error::Range(format!(
-                        "$style CSS property \"{prop}\" is not a valid CSS identifier"
-                    )));
-                }
+                let property = CssPropName::parse(prop.as_str())?;
                 let source = if let Some(attr_name) = entry_val.as_str() {
                     StyleSource::Attr(attr_name.into())
                 } else if let Some(lit) = entry_val
@@ -689,31 +663,23 @@ fn compile_attr_template(name: &str, value: &Value) -> Result<AttrTemplate> {
                     .and_then(|o| o.get("$lit"))
                     .and_then(Value::as_str)
                 {
-                    if !is_valid_css_style_value(lit) {
-                        return Err(Error::Range(format!(
-                            "$style literal \"{lit}\" for \"{prop}\" is not a valid CSS value"
-                        )));
-                    }
-                    StyleSource::Literal(lit.into())
+                    StyleSource::Literal(CssValue::parse(lit)?)
                 } else {
                     return Err(Error::Type(
                         "$style entries must map CSS property to an attribute name or {$lit}"
                             .into(),
                     ));
                 };
-                entries.push(StyleEntry {
-                    property: prop.as_str().into(),
-                    source,
-                });
+                entries.push(StyleEntry { property, source });
             }
             return Ok(AttrTemplate::Style {
-                name: name.into(),
+                name,
                 entries: entries.into_boxed_slice(),
             });
         }
         if let Some(cond_attr) = obj.get("$if").and_then(Value::as_str) {
             return Ok(AttrTemplate::Conditional {
-                name: name.into(),
+                name,
                 attr: cond_attr.into(),
                 equals: obj.get("eq").cloned(),
                 then_val: obj.get("then").cloned(),
@@ -722,7 +688,7 @@ fn compile_attr_template(name: &str, value: &Value) -> Result<AttrTemplate> {
         }
     }
     Ok(AttrTemplate::Static {
-        name: name.into(),
+        name,
         value: value.clone(),
     })
 }

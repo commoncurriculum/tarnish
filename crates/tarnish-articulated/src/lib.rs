@@ -12,15 +12,24 @@ pub mod object_id;
 pub mod policy;
 pub mod replay;
 mod rewrite;
+pub mod validated;
 mod word_diff;
 pub mod xml;
 pub mod xml_parse;
 
 pub use attr_schema::{AttrSchemas, CompiledSchema, TypeKind, ValidationError};
-pub use edit::{EditOptions, EditResult, updates_from_edit};
+pub use edit::{
+    EditOp, EditOptions, EditResult, FindTarget, InsertAt, MarkAction, updates_from_edit,
+    updates_from_edit_op,
+};
 pub use generate::{GeneratedUpdates, generate_updates};
 pub use id_list::{Bias, Bind, ElementId, ElementIdGenerator, IdList};
 pub use object_id::{generate_object_id, is_object_id};
 pub use policy::ArticulatedPolicy;
-pub use replay::{AnchorPolicy, ApplyOptions, ApplyResult, TargetsPolicy, apply_updates_atomic};
+pub use replay::{
+    AnchorPolicy, ApplyOptions, ApplyResult, Direction, ExpectedAttr, MatchCheck, ReplaceKind,
+    ReplaceRange, TargetRun, TargetsPolicy, Update, UpdateKind, apply_typed_updates_atomic,
+    apply_updates_atomic,
+};
+pub use validated::ValidatedDoc;
 pub use xml::{XmlOptions, to_xml};

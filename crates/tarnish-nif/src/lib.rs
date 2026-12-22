@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 mod articulated;
+mod budget;
 pub mod convert;
 mod doc;
 mod etf;

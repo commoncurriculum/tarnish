@@ -84,6 +84,55 @@ impl HtmlWriter {
         self.sink().push_str(html);
     }
 
+    /// Write an HTML element with validated tag and attribute names, escaping every attribute
+    /// value automatically.
+    pub(crate) fn write_element(
+        &mut self,
+        tag: &str,
+        attrs: &[(&str, &str)],
+        content: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        debug_assert!(NameKind::Element.is_valid(tag));
+        let sink = self.sink();
+        sink.push('<');
+        sink.push_str(tag);
+        for &(name, value) in attrs {
+            debug_assert!(NameKind::Attribute.is_valid(name));
+            sink.push(' ');
+            sink.push_str(name);
+            sink.push_str("=\"");
+            escape_attribute(sink, value);
+            sink.push('"');
+        }
+        sink.push('>');
+        if !is_void(tag) {
+            content(self)?;
+            let sink = self.sink();
+            sink.push_str("</");
+            sink.push_str(tag);
+            sink.push('>');
+        }
+        Ok(())
+    }
+
+    /// Write a void HTML element (such as `<input>`) with escaped attribute values.
+    pub(crate) fn write_void_element(&mut self, tag: &str, attrs: &[(&str, &str)]) {
+        debug_assert!(NameKind::Element.is_valid(tag));
+        debug_assert!(is_void(tag));
+        let sink = self.sink();
+        sink.push('<');
+        sink.push_str(tag);
+        for &(name, value) in attrs {
+            debug_assert!(NameKind::Attribute.is_valid(name));
+            sink.push(' ');
+            sink.push_str(name);
+            sink.push_str("=\"");
+            escape_attribute(sink, value);
+            sink.push('"');
+        }
+        sink.push('>');
+    }
+
     /// Whether a spec has gone through the writer's DOM rather than been written directly.
     pub fn rendered_in_dom(&self) -> bool {
         self.dom.is_some()
