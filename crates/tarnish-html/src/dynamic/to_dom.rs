@@ -69,11 +69,60 @@ enum TagTemplate {
         prefix: Box<str>,
         attr: Box<str>,
         suffix: Box<str>,
+        clamp: Option<EnumClamp>,
     },
 }
 
 impl TagTemplate {
-    fn parse(raw: &str) -> Result<Self> {
+    fn parse_value(val: &Value) -> Result<Self> {
+        if let Some(raw) = val.as_str() {
+            return Self::parse(raw, None);
+        }
+        let Some(obj) = val.as_object() else {
+            return Err(Error::Type(
+                "toDOM array must start with a tag string or {$tag} object".into(),
+            ));
+        };
+        let raw = obj
+            .get("$tag")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Type("$tag object requires a string \"$tag\"".into()))?;
+        let allowed_arr = obj
+            .get("allowed")
+            .and_then(Value::as_array)
+            .ok_or_else(|| Error::Type("$tag object requires an \"allowed\" array".into()))?;
+        let allowed: Vec<Box<str>> = allowed_arr
+            .iter()
+            .map(|v| value_to_display_string(v).into_boxed_str())
+            .collect();
+        let default = obj
+            .get("default")
+            .map(|v| value_to_display_string(v).into_boxed_str())
+            .ok_or_else(|| Error::Type("$tag object requires a \"default\" value".into()))?;
+        let template = Self::parse(
+            raw,
+            Some(EnumClamp {
+                allowed: allowed.into_boxed_slice(),
+                default,
+            }),
+        )?;
+        // Validate every allowed tag and the default tag at schema compile time.
+        if let Self::Interpolated {
+            prefix,
+            suffix,
+            clamp: Some(clamp),
+            ..
+        } = &template
+        {
+            HtmlTagName::parse(&format!("{prefix}{}{suffix}", clamp.default))?;
+            for entry in clamp.allowed.iter() {
+                HtmlTagName::parse(&format!("{prefix}{entry}{suffix}"))?;
+            }
+        }
+        Ok(template)
+    }
+
+    fn parse(raw: &str, clamp: Option<EnumClamp>) -> Result<Self> {
         if let Some(start) = raw.find("${")
             && let Some(end_rel) = raw[start + 2..].find('}')
         {
@@ -84,8 +133,14 @@ impl TagTemplate {
                     prefix: raw[..start].into(),
                     attr: attr.into(),
                     suffix: raw[end + 1..].into(),
+                    clamp,
                 });
             }
+        }
+        if clamp.is_some() {
+            return Err(Error::Type(
+                "$tag with allowed/default must contain a ${attr} placeholder".into(),
+            ));
         }
         Ok(Self::Literal(HtmlTagName::parse(raw)?))
     }
@@ -97,13 +152,21 @@ impl TagTemplate {
                 prefix,
                 attr,
                 suffix,
+                clamp,
             } => {
-                let val = attrs
+                let raw_val = attrs
                     .get(attr)
                     .map(|v| v.to_js_string())
                     .transpose()?
                     .unwrap_or(Cow::Borrowed(""));
-                let tag = HtmlTagName::parse(&format!("{prefix}{val}{suffix}"))?;
+                let chosen = match clamp {
+                    Some(c) if c.allowed.iter().any(|a| a.as_ref() == raw_val.as_ref()) => {
+                        raw_val.as_ref()
+                    }
+                    Some(c) => c.default.as_ref(),
+                    None => raw_val.as_ref(),
+                };
+                let tag = HtmlTagName::parse(&format!("{prefix}{chosen}{suffix}"))?;
                 Ok(Cow::Owned(tag.as_str().to_owned()))
             }
         }
@@ -476,11 +539,10 @@ impl SpecTemplateKind {
                 "toDOM template must be an array, 0, string, {$text}, {$concat}, or {$if}".into(),
             )
         })?;
-        let tag_str = arr
-            .first()
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::Type("toDOM array must start with a tag string".into()))?;
-        let tag = TagTemplate::parse(tag_str)?;
+        let tag_val = arr.first().ok_or_else(|| {
+            Error::Type("toDOM array must start with a tag string or {$tag} object".into())
+        })?;
+        let tag = TagTemplate::parse_value(tag_val)?;
 
         let mut attrs = Vec::new();
         let mut child_start = 1;
