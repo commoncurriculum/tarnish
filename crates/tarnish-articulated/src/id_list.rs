@@ -259,7 +259,73 @@ impl IdList {
     }
 
     pub fn save_compact_json_string(&self) -> String {
-        json::to_string(&self.save_compact())
+        use std::fmt::Write as _;
+
+        let mut out = String::with_capacity(self.runs.len() * 16 + 80);
+        let mut deltas: Vec<usize> = Vec::new();
+        let mut values: Vec<u64> = Vec::new();
+        let mut inferred: HashMap<&str, u64> = HashMap::new();
+        let mut prev_exc: usize = 0;
+
+        out.push_str("{\"bunchIds\":[");
+        for (i, run) in self.runs.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            if run
+                .bunch_id
+                .bytes()
+                .any(|b| b == b'"' || b == b'\\' || b < 0x20)
+            {
+                out.push_str(&json::to_string(&Value::String(
+                    run.bunch_id.as_str().into(),
+                )));
+            } else {
+                out.push('"');
+                out.push_str(&run.bunch_id);
+                out.push('"');
+            }
+
+            let expected = *inferred.get(run.bunch_id.as_str()).unwrap_or(&0);
+            if run.start_counter != expected {
+                let delta = if deltas.is_empty() { i } else { i - prev_exc };
+                deltas.push(delta);
+                values.push(run.start_counter);
+                prev_exc = i;
+            }
+            inferred.insert(run.bunch_id.as_str(), run.start_counter + run.count as u64);
+        }
+
+        out.push_str("],\"signedCounts\":[");
+        for (i, run) in self.runs.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let sc = if run.is_deleted {
+                -(run.count as i64)
+            } else {
+                run.count as i64
+            };
+            let _ = write!(out, "{sc}");
+        }
+
+        out.push_str("],\"startCounterDeltas\":[");
+        for (i, d) in deltas.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{d}");
+        }
+
+        out.push_str("],\"startCounterValues\":[");
+        for (i, v) in values.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{v}");
+        }
+        out.push_str("]}");
+        out
     }
 
     pub fn len(&self) -> usize {

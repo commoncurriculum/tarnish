@@ -117,3 +117,72 @@ fn edit_and_replay_conformance_matches_articulated_ops() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn collab_conformance_matches_articulated_ops() {
+    let fixture = load_fixture();
+    let schema = load_schema(&fixture);
+    let cases = fixture["collab_cases"].as_array().expect("collab_cases");
+    assert!(!cases.is_empty());
+
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let doc = Node::from_json(&schema, &case["doc"]).expect(name);
+        let ids = IdList::from_compact_json_str(case["state"].as_str().unwrap()).expect(name);
+        let require_anchor = case["require_anchor"].as_bool().unwrap();
+        let expect_ok = case["expect_ok"].as_bool().unwrap();
+
+        let EditResult::Ok {
+            updates: updates_a, ..
+        } = updates_from_edit(doc.clone(), ids.clone(), &case["edit_a"], "ra")
+        else {
+            panic!("[{name}] edit_a refused");
+        };
+        let EditResult::Ok {
+            updates: updates_b, ..
+        } = updates_from_edit(doc.clone(), ids.clone(), &case["edit_b"], "rb")
+        else {
+            panic!("[{name}] edit_b refused");
+        };
+
+        let ApplyResult::Ok {
+            doc: doc_a,
+            id_list: ids_a,
+        } = apply_updates_atomic(&updates_a, doc, ids, require_anchor)
+        else {
+            panic!("[{name}] apply edit_a conflicted");
+        };
+
+        // Verify direct compact JSON round-trip invariant after edit A
+        let roundtrip_ids =
+            IdList::from_compact_json_str(&ids_a.save_compact_json_string()).expect(name);
+        assert_eq!(
+            roundtrip_ids.len(),
+            doc_a.content().size(),
+            "[{name}] id_list len"
+        );
+
+        match apply_updates_atomic(&updates_b, doc_a, roundtrip_ids, require_anchor) {
+            ApplyResult::Ok {
+                doc: doc_ab,
+                id_list: ids_ab,
+            } => {
+                assert!(expect_ok, "[{name}] expected conflict, but merged ok");
+                assert_eq!(
+                    doc_ab.to_json().to_value(),
+                    case["expected_doc"],
+                    "[{name}] merged doc mismatch"
+                );
+                let rt2 =
+                    IdList::from_compact_json_str(&ids_ab.save_compact_json_string()).expect(name);
+                assert_eq!(rt2.len(), doc_ab.content().size());
+            }
+            ApplyResult::Conflict { reason } => {
+                assert!(
+                    !expect_ok,
+                    "[{name}] expected merge ok, got conflict: {reason}"
+                );
+            }
+        }
+    }
+}

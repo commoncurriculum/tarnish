@@ -307,7 +307,7 @@ fn rewrite_children<'a>(
     }
 
     let last_gap = gaps.pop().unwrap();
-    for (gap, (rw, existing_node, existing_pos)) in gaps.into_iter().zip(kept_list.into_iter()) {
+    for (gap, (rw, existing_node, existing_pos)) in gaps.into_iter().zip(kept_list) {
         apply_gap(tr, gap)?;
         rewrite_node(doc, id_list, tr, rw, existing_node, existing_pos)?;
     }
