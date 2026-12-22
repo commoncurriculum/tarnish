@@ -273,6 +273,67 @@ fn articulated_doc_to_html_dirty<'a>(
 }
 
 #[rustler::nif]
+fn articulated_doc_children_to_html<'a>(
+    env: Env<'a>,
+    html: ResourceArc<HtmlResource>,
+    handle: ResourceArc<ArticulatedDocResource>,
+    skip_first: std::collections::HashMap<String, usize>,
+) -> Term<'a> {
+    if handle.doc.content().size() > crate::LIGHT.weight {
+        return crate::dirty(env);
+    }
+    crate::light(env, || {
+        do_doc_children_to_html(env, &html.0, &handle, &skip_first)
+    })
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn articulated_doc_children_to_html_dirty<'a>(
+    env: Env<'a>,
+    html: ResourceArc<HtmlResource>,
+    handle: ResourceArc<ArticulatedDocResource>,
+    skip_first: std::collections::HashMap<String, usize>,
+) -> Term<'a> {
+    do_doc_children_to_html(env, &html.0, &handle, &skip_first)
+}
+
+fn do_doc_children_to_html<'a>(
+    env: Env<'a>,
+    html: &DynamicHtml,
+    handle: &ArticulatedDocResource,
+    skip_first: &std::collections::HashMap<String, usize>,
+) -> Term<'a> {
+    let result: tarnish::Result<Vec<Option<String>>> = (0..handle.doc.child_count())
+        .map(|i| {
+            let child = handle.doc.child(i)?;
+            if child.node_type().is_leaf() {
+                return Ok(None);
+            }
+            let skip = skip_first
+                .get(child.node_type().name())
+                .copied()
+                .unwrap_or(0);
+            let rendered = if skip == 0 {
+                html.to_html_fragment(child.content())?
+            } else if skip >= child.child_count() {
+                String::new()
+            } else {
+                let tail: Vec<Node<'static>> = (skip..child.child_count())
+                    .map(|j| child.child(j))
+                    .collect::<tarnish::Result<_>>()?;
+                let frag = tarnish::Fragment::from_array(tail);
+                html.to_html_fragment(&frag)?
+            };
+            Ok(Some(rendered))
+        })
+        .collect();
+    match result {
+        Ok(rendered) => (ok(), rendered).encode(env),
+        Err(err) => (error(), err.to_string()).encode(env),
+    }
+}
+
+#[rustler::nif]
 fn articulated_doc_dump<'a>(
     env: Env<'a>,
     handle: ResourceArc<ArticulatedDocResource>,

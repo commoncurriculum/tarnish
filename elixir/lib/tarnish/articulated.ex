@@ -66,6 +66,16 @@ defmodule Tarnish.Articulated do
     end
   end
 
+  @spec doc_children_to_html(Tarnish.Html.t(), handle(), %{optional(String.t()) => non_neg_integer()}) ::
+          {:ok, [String.t() | nil]} | {:error, String.t()}
+  def doc_children_to_html(%Tarnish.Html{ref: html_ref}, handle, skip_first \\ %{})
+      when is_reference(handle) and is_map(skip_first) do
+    case @native.articulated_doc_children_to_html(html_ref, handle, skip_first) do
+      :dirty -> @native.articulated_doc_children_to_html_dirty(html_ref, handle, skip_first)
+      result -> result
+    end
+  end
+
   @spec doc_dump(handle(), keyword()) :: {map() | String.t(), String.t()}
   def doc_dump(handle, opts \\ []) when is_reference(handle) do
     raw_json = Keyword.get(opts, :raw_json, false)

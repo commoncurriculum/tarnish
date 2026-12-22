@@ -365,4 +365,88 @@ defmodule Tarnish.CompileOnceTest do
     assert is_binary(raw_state)
     assert {:ok, "<p>Alpha <strong>gamma</strong></p>"} = Tarnish.Html.to_html(engine, raw_doc)
   end
+
+  test "Tarnish.Articulated supports newBlockAttrs queues and doc_children_to_html with skip_first" do
+    spec = %{
+      "schema" => %{
+        "nodes" => %{
+          "doc" => %{"content" => "(card | leafCard)+"},
+          "card" => %{
+            "content" => "cardTitle paragraph+",
+            "attrs" => %{"id" => %{"default" => nil}}
+          },
+          "cardTitle" => %{"content" => "inline*"},
+          "leafCard" => %{"atom" => true, "attrs" => %{"id" => %{"default" => nil}}},
+          "paragraph" => %{"content" => "inline*"},
+          "text" => %{"group" => "inline"}
+        },
+        "marks" => %{}
+      },
+      "toDOM" => %{
+        "nodes" => %{
+          "card" => ["div", 0],
+          "cardTitle" => ["h3", 0],
+          "leafCard" => ["hr"],
+          "paragraph" => ["p", 0]
+        },
+        "marks" => %{}
+      },
+      "parseDOM" => %{"nodes" => %{}, "marks" => %{}}
+    }
+
+    engine = Tarnish.Html.compile!(spec)
+    schema = Tarnish.Html.schema(engine)
+
+    doc = %{
+      "type" => "doc",
+      "content" => [
+        %{
+          "type" => "card",
+          "attrs" => %{"id" => "orig-1"},
+          "content" => [
+            %{"type" => "cardTitle", "content" => [%{"type" => "text", "text" => "First"}]},
+            %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "Body one"}]}
+          ]
+        },
+        %{"type" => "leafCard", "attrs" => %{"id" => "leaf-1"}}
+      ]
+    }
+
+    state =
+      Jason.encode!(%{
+        bunchIds: ["base.0"],
+        signedCounts: [20],
+        startCounterDeltas: [],
+        startCounterValues: []
+      })
+
+    assert {:ok, handle} = Tarnish.Articulated.open(schema, doc, state)
+
+    assert {:ok, ["<p>Body one</p>", nil]} =
+             Tarnish.Articulated.doc_children_to_html(engine, handle, %{"card" => 1})
+
+    edit = %{
+      "op" => "insert",
+      "at" => "after",
+      "id" => "base.0:0",
+      "content" =>
+        "<card><cardTitle>Second</cardTitle><paragraph>Body two</paragraph></card>" <>
+          "<card><cardTitle>Third</cardTitle><paragraph>Body three</paragraph></card>",
+      "newBlockAttrs" => %{
+        "card" => [%{"id" => "gen-2"}, %{"id" => "gen-3"}]
+      }
+    }
+
+    assert {:ok, %{"updates" => updates}} =
+             Tarnish.Articulated.doc_updates_from_edit(handle, edit, "nb1")
+
+    assert {:ok, handle2} = Tarnish.Articulated.doc_apply_updates(handle, updates)
+
+    assert {:ok, ["<p>Body one</p>", "<p>Body two</p>", "<p>Body three</p>", nil]} =
+             Tarnish.Articulated.doc_children_to_html(engine, handle2, %{"card" => 1})
+
+    {after_doc, _state} = Tarnish.Articulated.doc_dump(handle2)
+    ids = Enum.map(after_doc["content"], & &1["attrs"]["id"])
+    assert ids == ["orig-1", "gen-2", "gen-3", "leaf-1"]
+  end
 end

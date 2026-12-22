@@ -10,7 +10,8 @@ use crate::edit::{apply_checked, replace_inline, set_changed_attrs};
 use crate::find::locate_block;
 use crate::id_list::IdList;
 use crate::xml_parse::{
-    XmlNode, build_attrs_map, build_block_node, collect_inline_from_xml, parse_xml_fragment,
+    NewBlockAttrs, XmlNode, build_attrs_map, build_block_node, collect_inline_from_xml,
+    parse_xml_fragment,
 };
 
 enum RewriteNode<'a> {
@@ -52,6 +53,7 @@ pub(crate) fn run_rewrite<'a>(
     id_list: &IdList,
     schema: &Schema,
     content_xml: &str,
+    new_attrs: &mut NewBlockAttrs,
     tr: &mut Transform<'a>,
 ) -> Result<()> {
     let ast = parse_xml_fragment(content_xml)?;
@@ -66,7 +68,7 @@ pub(crate) fn run_rewrite<'a>(
     let mut targets = Vec::with_capacity(elems.len());
     let mut seen_ids = HashSet::new();
     for elem in elems {
-        let rw = parse_rewrite_node(schema, elem)?;
+        let rw = parse_rewrite_node(schema, elem, new_attrs)?;
         let id = rw.id().to_owned();
         if !seen_ids.insert(id.clone()) {
             return Err(Error::Other(format!(
@@ -103,7 +105,11 @@ impl RewriteNode<'_> {
     }
 }
 
-fn parse_rewrite_node(schema: &Schema, xml_node: &XmlNode) -> Result<RewriteNode<'static>> {
+fn parse_rewrite_node(
+    schema: &Schema,
+    xml_node: &XmlNode,
+    new_attrs: &mut NewBlockAttrs,
+) -> Result<RewriteNode<'static>> {
     let XmlNode::Element {
         tag,
         attrs,
@@ -158,9 +164,11 @@ fn parse_rewrite_node(schema: &Schema, xml_node: &XmlNode) -> Result<RewriteNode
             }
             XmlNode::Element { attrs: c_attrs, .. } => {
                 if c_attrs.iter().any(|(k, _)| k == "id") {
-                    out_children.push(ChildItem::Rewrite(parse_rewrite_node(schema, child)?));
+                    out_children.push(ChildItem::Rewrite(parse_rewrite_node(
+                        schema, child, new_attrs,
+                    )?));
                 } else {
-                    out_children.push(ChildItem::New(build_block_node(schema, child)?));
+                    out_children.push(ChildItem::New(build_block_node(schema, child, new_attrs)?));
                 }
             }
         }

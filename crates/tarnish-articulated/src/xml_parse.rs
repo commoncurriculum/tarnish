@@ -258,8 +258,55 @@ fn collect_inline(
     Ok(())
 }
 
+/// Optional per-node-type default attributes supplied by the caller for newly created blocks
+/// (for example, fresh IDs on inserted or split blocks). Accepts either a single attribute
+/// object per type or a queue of attribute objects consumed in document order.
+#[derive(Default)]
+pub struct NewBlockAttrs {
+    queues: std::collections::HashMap<String, (Vec<json::Map>, usize)>,
+}
+
+impl NewBlockAttrs {
+    pub fn from_value(val: Option<&Value>) -> Self {
+        let mut queues = std::collections::HashMap::new();
+        if let Some(obj) = val.and_then(Value::as_object) {
+            for (tag, entry) in obj {
+                if let Some(arr) = entry.as_array() {
+                    let list: Vec<json::Map> =
+                        arr.iter().filter_map(|v| v.as_object().cloned()).collect();
+                    if !list.is_empty() {
+                        queues.insert(tag.to_string(), (list, 0));
+                    }
+                } else if let Some(map) = entry.as_object() {
+                    queues.insert(tag.to_string(), (vec![map.clone()], 0));
+                }
+            }
+        }
+        Self { queues }
+    }
+
+    pub fn take_for(&mut self, tag: &str) -> Option<json::Map> {
+        let (list, idx) = self.queues.get_mut(tag)?;
+        if list.is_empty() {
+            return None;
+        }
+        let chosen = if *idx < list.len() {
+            let item = list[*idx].clone();
+            *idx += 1;
+            item
+        } else {
+            list[list.len() - 1].clone()
+        };
+        Some(chosen)
+    }
+}
+
 /// Build block ProseMirror nodes from an XML fragment string.
-pub fn parse_block_nodes(schema: &Schema, xml: &str) -> Result<Vec<Node<'static>>> {
+pub fn parse_block_nodes(
+    schema: &Schema,
+    xml: &str,
+    new_attrs: &mut NewBlockAttrs,
+) -> Result<Vec<Node<'static>>> {
     let ast = parse_xml_fragment(xml)?;
     let mut out = Vec::new();
     for node in &ast {
@@ -273,25 +320,34 @@ pub fn parse_block_nodes(schema: &Schema, xml: &str) -> Result<Vec<Node<'static>
                 }
             }
             XmlNode::Element { .. } => {
-                out.push(build_block_node(schema, node)?);
+                out.push(build_block_node(schema, node, new_attrs)?);
             }
         }
     }
     Ok(out)
 }
 
-pub fn build_block_node(schema: &Schema, xml_node: &XmlNode) -> Result<Node<'static>> {
-    build_block_node_inner(schema, xml_node, true)
+pub fn build_block_node(
+    schema: &Schema,
+    xml_node: &XmlNode,
+    new_attrs: &mut NewBlockAttrs,
+) -> Result<Node<'static>> {
+    build_block_node_inner(schema, xml_node, true, new_attrs)
 }
 
-pub fn build_block_shell(schema: &Schema, xml_node: &XmlNode) -> Result<Node<'static>> {
-    build_block_node_inner(schema, xml_node, false)
+pub fn build_block_shell(
+    schema: &Schema,
+    xml_node: &XmlNode,
+    new_attrs: &mut NewBlockAttrs,
+) -> Result<Node<'static>> {
+    build_block_node_inner(schema, xml_node, false, new_attrs)
 }
 
 fn build_block_node_inner(
     schema: &Schema,
     xml_node: &XmlNode,
     check_content: bool,
+    new_attrs: &mut NewBlockAttrs,
 ) -> Result<Node<'static>> {
     let XmlNode::Element {
         tag,
@@ -308,7 +364,12 @@ fn build_block_node_inner(
         return Err(Error::Other(format!("<{tag}> is inline, not a block")));
     }
 
-    let attr_map = build_attrs_map(&nt.spec().attrs, attrs, true)?;
+    let mut attr_map = new_attrs.take_for(tag).unwrap_or_default();
+    let xml_attrs = build_attrs_map(&nt.spec().attrs, attrs, true)?;
+    for (k, v) in xml_attrs {
+        attr_map.insert(k, v);
+    }
+
     let content = if nt.is_leaf() {
         Fragment::empty()
     } else if nt.inline_content() {
@@ -326,7 +387,7 @@ fn build_block_node_inner(
                         t.trim()
                     )));
                 }
-                XmlNode::Element { .. } => blocks.push(build_block_node(schema, child)?),
+                XmlNode::Element { .. } => blocks.push(build_block_node(schema, child, new_attrs)?),
             }
         }
         Fragment::from_array(blocks)

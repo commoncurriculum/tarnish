@@ -229,6 +229,14 @@ defmodule Tarnish.NIF do
       def articulated_doc_to_html_dirty(_html, _handle), do: :erlang.nif_error(:nif_not_loaded)
 
       @doc false
+      def articulated_doc_children_to_html(_html, _handle, _skip_first),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_doc_children_to_html_dirty(_html, _handle, _skip_first),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
       def articulated_doc_dump(_handle, _raw_json), do: :erlang.nif_error(:nif_not_loaded)
       @doc false
       def articulated_doc_dump_dirty(_handle, _raw_json), do: :erlang.nif_error(:nif_not_loaded)

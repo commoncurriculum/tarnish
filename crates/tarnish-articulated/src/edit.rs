@@ -10,7 +10,8 @@ use crate::find::{collect_new_block_ids, find_match, locate_block, whole_text_bl
 use crate::generate::{StepIntent, generate_updates_with_meta};
 use crate::id_list::{ElementIdGenerator, IdList};
 use crate::xml_parse::{
-    build_attrs_map, build_block_shell, parse_block_nodes, parse_inline_nodes, parse_xml_fragment,
+    NewBlockAttrs, build_attrs_map, build_block_shell, parse_block_nodes, parse_inline_nodes,
+    parse_xml_fragment,
 };
 
 /// Outcome of preparing articulated updates from a structured edit.
@@ -210,20 +211,37 @@ fn run_edit(
     let mut intents: Vec<Option<StepIntent>> = Vec::new();
     let mut matches: Vec<(usize, usize)> = Vec::new();
 
+    let mut new_attrs = NewBlockAttrs::from_value(obj.get("newBlockAttrs"));
+
     match op {
         "replace" => op_replace(&doc, &id_list, &schema, obj, &mut tr, &mut matches)?,
         "mark" => op_mark(&doc, &id_list, &schema, obj, &mut tr, &mut matches)?,
         "set" => op_set(&doc, &id_list, &schema, obj, &mut tr, &mut intents)?,
-        "insert" => op_insert(&doc, &id_list, &schema, obj, &mut tr, &mut intents)?,
+        "insert" => op_insert(
+            &doc,
+            &id_list,
+            &schema,
+            obj,
+            &mut new_attrs,
+            &mut tr,
+            &mut intents,
+        )?,
         "delete" => op_delete(&doc, &id_list, obj, &mut tr)?,
-        "split" => op_split(&doc, &id_list, &schema, obj, &mut tr)?,
+        "split" => op_split(&doc, &id_list, &schema, obj, &mut new_attrs, &mut tr)?,
         "join" => op_join(&doc, &id_list, &schema, obj, &mut tr)?,
         "rewrite" => {
             let content_xml = obj
                 .get("content")
                 .and_then(Value::as_str)
                 .ok_or_else(|| Error::Type("rewrite edit missing \"content\"".into()))?;
-            crate::rewrite::run_rewrite(&doc, &id_list, &schema, content_xml, &mut tr)?;
+            crate::rewrite::run_rewrite(
+                &doc,
+                &id_list,
+                &schema,
+                content_xml,
+                &mut new_attrs,
+                &mut tr,
+            )?;
         }
         other => {
             return Err(Error::Other(format!("unsupported edit op: {other}")));
@@ -433,6 +451,7 @@ fn op_insert<'a>(
     id_list: &IdList,
     schema: &tarnish::Schema,
     obj: &json::Map,
+    new_attrs: &mut NewBlockAttrs,
     tr: &mut Transform<'a>,
     intents: &mut Vec<Option<StepIntent>>,
 ) -> Result<()> {
@@ -449,7 +468,7 @@ fn op_insert<'a>(
         .and_then(Value::as_str)
         .ok_or_else(|| Error::Type("insert edit missing \"content\"".into()))?;
 
-    let blocks = parse_block_nodes(schema, content_xml)?;
+    let blocks = parse_block_nodes(schema, content_xml, new_attrs)?;
     if blocks.is_empty() {
         return Err(Error::Other("insert content is empty".into()));
     }
@@ -571,6 +590,7 @@ fn op_split<'a>(
     id_list: &IdList,
     schema: &tarnish::Schema,
     obj: &json::Map,
+    new_attrs: &mut NewBlockAttrs,
     tr: &mut Transform<'a>,
 ) -> Result<()> {
     let before_str = obj
@@ -600,7 +620,7 @@ fn op_split<'a>(
             "split \"into\" must be a single container element".into(),
         ));
     }
-    let into_node = build_block_shell(schema, &elems[0])?;
+    let into_node = build_block_shell(schema, &elems[0], new_attrs)?;
     if !is_container(&into_node.node_type()) {
         return Err(Error::Other(format!(
             "<{}> holds no blocks, so it can't take the blocks from {before_str} on",
