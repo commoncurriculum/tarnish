@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use tarnish::{Error, Mark, MarkType, Node, NodeType, Result, Value, json};
+use tarnish::{Error, Mark, Node, NodeType, Result, Value, json};
 
 use crate::id_list::IdList;
 
@@ -39,7 +39,7 @@ impl XmlOptions {
         }
     }
 
-    fn is_managed(&self, node_name: &str, attr_name: &str) -> bool {
+    pub fn is_managed(&self, node_name: &str, attr_name: &str) -> bool {
         self.managed_block_attrs
             .get(node_name)
             .is_some_and(|list| list.iter().any(|s| s == attr_name))
@@ -168,28 +168,30 @@ fn write_inline(block: &Node<'_>, escape_edges: bool, out: &mut String) -> Resul
 
     for i in 0..block.child_count() {
         let child = block.child(i)?;
-        let child_marks: Vec<Mark<'_>> = child.marks().iter().collect();
-
-        let mut common = 0usize;
-        while common < open.len()
-            && common < child_marks.len()
-            && open[common] == child_marks[common]
-        {
-            common += 1;
-        }
-        while open.len() > common {
-            let m = open.pop().expect("open mark");
-            out.push_str("</");
-            out.push_str(m.mark_type().name());
-            out.push('>');
-        }
-        for mark in child_marks.into_iter().skip(common) {
-            let mt = mark.mark_type();
-            out.push('<');
-            out.push_str(mt.name());
-            write_mark_attrs(&mark, &mt, out)?;
-            out.push('>');
-            open.push(mark);
+        let child_marks = child.marks();
+        if !open.is_empty() || !child_marks.is_empty() {
+            let mut common = 0usize;
+            while common < open.len()
+                && common < child_marks.len()
+                && child_marks.get(common).is_some_and(|m| open[common] == m)
+            {
+                common += 1;
+            }
+            while open.len() > common {
+                let m = open.pop().expect("open mark");
+                out.push_str("</");
+                out.push_str(m.mark_type().name());
+                out.push('>');
+            }
+            for idx in common..child_marks.len() {
+                let mark = child_marks.get(idx).expect("mark");
+                let mt = mark.mark_type();
+                out.push('<');
+                out.push_str(mt.name());
+                write_attrs_view(&mark.attrs(), &mt.spec().attrs, None, out);
+                out.push('>');
+                open.push(mark);
+            }
         }
 
         if child.is_text() {
@@ -200,7 +202,7 @@ fn write_inline(block: &Node<'_>, escape_edges: bool, out: &mut String) -> Resul
             let name = nt.name();
             out.push('<');
             out.push_str(name);
-            write_inline_node_attrs(&child, &nt, out)?;
+            write_attrs_view(&child.attrs(), &nt.spec().attrs, None, out);
             if nt.is_leaf() {
                 out.push_str("/>");
             } else {
@@ -223,13 +225,37 @@ fn write_inline(block: &Node<'_>, escape_edges: bool, out: &mut String) -> Resul
     Ok(())
 }
 
-fn is_default_attr(
+fn value_ref_eq_value(vr: tarnish::chunk::ValueRef<'_>, def: &Value) -> bool {
+    use tarnish::chunk::Kind;
+    match (vr.kind(), def) {
+        (Kind::Null, Value::Null) => true,
+        (Kind::Bool(a), Value::Bool(b)) => a == *b,
+        (Kind::Number(a), Value::Number(b)) => a == *b,
+        (Kind::String(a), Value::String(b)) => a == b.as_str(),
+        (Kind::Array(n), Value::Array(arr)) => {
+            n as usize == arr.len()
+                && vr
+                    .items()
+                    .zip(arr.iter())
+                    .all(|(a, b)| value_ref_eq_value(a, b))
+        }
+        (Kind::Object(n), Value::Object(map)) => {
+            n as usize == map.len()
+                && vr
+                    .entries()
+                    .all(|(k, a)| map.get(k).is_some_and(|b| value_ref_eq_value(a, b)))
+        }
+        _ => false,
+    }
+}
+
+fn is_default_attr_ref(
     spec_attrs: &[(String, tarnish::AttributeSpec)],
     key: &str,
-    val: &Value,
+    vr: tarnish::chunk::ValueRef<'_>,
 ) -> bool {
     spec_attrs.iter().find(|(k, _)| k == key).is_some_and(
-        |(_, s)| matches!(s.default, tarnish::AttributeDefault::Value(ref def) if def == val),
+        |(_, s)| matches!(s.default, tarnish::AttributeDefault::Value(ref def) if value_ref_eq_value(vr, def)),
     )
 }
 
@@ -239,80 +265,57 @@ fn write_node_attrs(
     opts: &XmlOptions,
     out: &mut String,
 ) -> Result<()> {
-    let attrs_map = node.attrs().to_map();
-    if attrs_map.is_empty() {
-        return Ok(());
-    }
-    let is_block = !nt.is_inline();
-    let node_name = nt.name();
-    let spec_attrs = &nt.spec().attrs;
-    let mut keys: Vec<&str> = attrs_map.keys().map(|k| k.as_str()).collect();
-    keys.sort_unstable();
-
-    for key in keys {
-        if is_block && (key == "id" || opts.is_managed(node_name, key)) {
-            continue;
-        }
-        let val = &attrs_map[key];
-        if is_default_attr(spec_attrs, key, val) {
-            continue;
-        }
-        write_attr_value(key, val, out);
-    }
-    Ok(())
-}
-
-fn write_inline_node_attrs(node: &Node<'_>, nt: &NodeType, out: &mut String) -> Result<()> {
-    let attrs_map = node.attrs().to_map();
-    if attrs_map.is_empty() {
-        return Ok(());
-    }
-    let spec_attrs = &nt.spec().attrs;
-    let mut keys: Vec<&str> = attrs_map.keys().map(|k| k.as_str()).collect();
-    keys.sort_unstable();
-
-    for key in keys {
-        let val = &attrs_map[key];
-        if is_default_attr(spec_attrs, key, val) {
-            continue;
-        }
-        write_attr_value(key, val, out);
-    }
-    Ok(())
-}
-
-fn write_mark_attrs(mark: &Mark<'_>, mt: &MarkType, out: &mut String) -> Result<()> {
-    let attrs_map = mark.attrs().to_map();
-    if attrs_map.is_empty() {
-        return Ok(());
-    }
-    let spec_attrs = &mt.spec().attrs;
-    let mut keys: Vec<&str> = attrs_map.keys().map(|k| k.as_str()).collect();
-    keys.sort_unstable();
-
-    for key in keys {
-        let val = &attrs_map[key];
-        if is_default_attr(spec_attrs, key, val) {
-            continue;
-        }
-        write_attr_value(key, val, out);
-    }
-    Ok(())
-}
-
-fn write_attr_value(name: &str, val: &Value, out: &mut String) {
-    if let Some(s) = val.as_str() {
-        write_xml_attribute(name, s, out);
+    let filter = if nt.is_inline() {
+        None
     } else {
-        let encoded = json::to_string(val);
-        write_xml_attribute(name, &encoded, out);
+        Some((nt.name(), opts))
+    };
+    write_attrs_view(&node.attrs(), &nt.spec().attrs, filter, out);
+    Ok(())
+}
+
+fn write_attrs_view(
+    attrs: &tarnish::Attrs<'_>,
+    spec_attrs: &[(String, tarnish::AttributeSpec)],
+    block_filter: Option<(&str, &XmlOptions)>,
+    out: &mut String,
+) {
+    if attrs.is_empty() {
+        return;
+    }
+    let mut entries: Vec<(&str, tarnish::chunk::ValueRef<'_>)> = Vec::new();
+    for (key, vr) in attrs.iter() {
+        if let Some((node_name, opts)) = block_filter
+            && (key == "id" || opts.is_managed(node_name, key))
+        {
+            continue;
+        }
+        if is_default_attr_ref(spec_attrs, key, vr) {
+            continue;
+        }
+        entries.push((key, vr));
+    }
+    if entries.is_empty() {
+        return;
+    }
+    if entries.len() > 1 {
+        entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    }
+    for (key, vr) in entries {
+        if let tarnish::chunk::Kind::String(s) = vr.kind() {
+            write_xml_attribute(key, s, out);
+        } else {
+            let encoded = json::to_string(&vr.to_value());
+            write_xml_attribute(key, &encoded, out);
+        }
     }
 }
 
-fn write_xml_attribute(name: &str, value: &str, out: &mut String) {
+pub fn write_xml_attribute(name: &str, value: &str, out: &mut String) {
     out.push(' ');
     out.push_str(name);
-    if value.contains('"') {
+    let has_quote = value.as_bytes().contains(&b'"');
+    if has_quote {
         out.push_str("='");
         write_escaped_attr(value, true, out);
         out.push('\'');
@@ -324,6 +327,13 @@ fn write_xml_attribute(name: &str, value: &str, out: &mut String) {
 }
 
 fn write_escaped_attr(value: &str, single_quoted: bool, out: &mut String) {
+    let needs_escape = value
+        .bytes()
+        .any(|b| matches!(b, b'&' | b'<' | b'\t' | b'\n' | b'\r') || (single_quoted && b == b'\''));
+    if !needs_escape {
+        out.push_str(value);
+        return;
+    }
     for ch in value.chars() {
         match ch {
             '&' => out.push_str("&amp;"),
@@ -337,15 +347,25 @@ fn write_escaped_attr(value: &str, single_quoted: bool, out: &mut String) {
     }
 }
 
-fn write_text_segment(
+pub fn write_text_segment(
     text: &str,
     offset: usize,
     lead_end: usize,
     tail_start: usize,
     out: &mut String,
 ) {
-    // Note: ProseMirror offsets are UTF-16 code units; for ASCII/BMP strings bytes/UTF-16 align on char boundaries.
-    let utf16_len: usize = text.encode_utf16().count();
+    let needs_escape = text
+        .bytes()
+        .any(|b| matches!(b, b'&' | b'<' | b'>' | b'\r' | b'\n'));
+    if !needs_escape {
+        out.push_str(text);
+        return;
+    }
+    let utf16_len: usize = if text.is_ascii() {
+        text.len()
+    } else {
+        text.encode_utf16().count()
+    };
     let a = lead_end.saturating_sub(offset).min(utf16_len);
     let b = tail_start.saturating_sub(offset).min(utf16_len).max(a);
 

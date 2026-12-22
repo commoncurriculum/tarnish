@@ -150,6 +150,14 @@ defmodule Tarnish.NIF do
         do: :erlang.nif_error(:nif_not_loaded)
 
       @doc false
+      def articulated_updates_from_edit_open(_schema, _doc, _state, _edit, _prefix),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_updates_from_edit_open_dirty(_schema, _doc, _state, _edit, _prefix),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
       def articulated_apply_updates(_schema, _doc, _state, _updates, _require_anchor, _raw_json),
         do: :erlang.nif_error(:nif_not_loaded)
 
@@ -222,6 +230,54 @@ defmodule Tarnish.NIF do
       def articulated_apply_updates_with_children_html_batch(
             _html,
             _items,
+            _skip_first,
+            _require_anchor,
+            _raw_json
+          ),
+          do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_apply_updates_with_children_html_open(
+            _html,
+            _doc,
+            _state,
+            _updates,
+            _skip_first,
+            _require_anchor,
+            _raw_json
+          ),
+          do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_apply_updates_with_children_html_open_dirty(
+            _html,
+            _doc,
+            _state,
+            _updates,
+            _skip_first,
+            _require_anchor,
+            _raw_json
+          ),
+          do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_doc_apply_updates_with_children_html(
+            _html,
+            _handle,
+            _updates,
+            _before_doc,
+            _skip_first,
+            _require_anchor,
+            _raw_json
+          ),
+          do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_doc_apply_updates_with_children_html_dirty(
+            _html,
+            _handle,
+            _updates,
+            _before_doc,
             _skip_first,
             _require_anchor,
             _raw_json

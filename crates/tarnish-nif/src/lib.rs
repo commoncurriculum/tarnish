@@ -29,6 +29,7 @@ mod prosemirror;
 mod share;
 mod term;
 mod view;
+mod xml_direct;
 
 use std::time::{Duration, Instant};
 

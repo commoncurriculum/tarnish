@@ -82,6 +82,15 @@ impl DynamicHtml {
     pub fn to_html_fragment(&self, fragment: &Fragment<'static>) -> Result<String> {
         to_html(&self.serializer, fragment)
     }
+
+    /// Serialize a ProseMirror fragment starting at child index `skip` without copying a new fragment.
+    pub fn to_html_fragment_from(
+        &self,
+        fragment: &Fragment<'static>,
+        skip: usize,
+    ) -> Result<String> {
+        crate::to_html_from(&self.serializer, fragment, skip)
+    }
 }
 
 // ---------------------------------------------------------------------------

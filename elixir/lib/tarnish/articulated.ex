@@ -321,4 +321,128 @@ defmodule Tarnish.Articulated do
       raw_json
     )
   end
+
+  @spec updates_from_edit_open(
+          Tarnish.Schema.t(),
+          doc_input(),
+          String.t(),
+          map() | String.t(),
+          String.t()
+        ) :: {:ok, map(), handle()} | {:error, String.t()}
+  def updates_from_edit_open(schema, doc_json, articulated_state, edit, bunch_prefix \\ "tarnish")
+      when is_reference(schema) and (is_map(doc_json) or is_binary(doc_json)) and
+             is_binary(articulated_state) and (is_map(edit) or is_binary(edit)) and
+             is_binary(bunch_prefix) do
+    case @native.articulated_updates_from_edit_open(
+           schema,
+           doc_json,
+           articulated_state,
+           edit,
+           bunch_prefix
+         ) do
+      :dirty ->
+        @native.articulated_updates_from_edit_open_dirty(
+          schema,
+          doc_json,
+          articulated_state,
+          edit,
+          bunch_prefix
+        )
+
+      result ->
+        result
+    end
+  end
+
+  @spec apply_updates_with_children_html_open(
+          Tarnish.Html.t(),
+          doc_input(),
+          String.t(),
+          [map()] | String.t(),
+          %{optional(String.t()) => non_neg_integer()},
+          keyword()
+        ) :: {:ok, map(), handle()} | {:ok, map()} | {:error, String.t()}
+  def apply_updates_with_children_html_open(
+        %Tarnish.Html{ref: html_ref},
+        doc_json,
+        articulated_state,
+        updates,
+        skip_first \\ %{},
+        opts \\ []
+      )
+      when (is_map(doc_json) or is_binary(doc_json)) and is_binary(articulated_state) and
+             (is_list(updates) or is_binary(updates)) and is_map(skip_first) do
+    require_anchor = Keyword.get(opts, :require_anchor, true)
+    raw_json = Keyword.get(opts, :raw_json, false)
+
+    case @native.articulated_apply_updates_with_children_html_open(
+           html_ref,
+           doc_json,
+           articulated_state,
+           updates,
+           skip_first,
+           require_anchor,
+           raw_json
+         ) do
+      :dirty ->
+        @native.articulated_apply_updates_with_children_html_open_dirty(
+          html_ref,
+          doc_json,
+          articulated_state,
+          updates,
+          skip_first,
+          require_anchor,
+          raw_json
+        )
+
+      result ->
+        result
+    end
+  end
+
+  @spec doc_apply_updates_with_children_html(
+          Tarnish.Html.t(),
+          handle(),
+          [map()] | String.t(),
+          doc_input(),
+          %{optional(String.t()) => non_neg_integer()},
+          keyword()
+        ) :: {:ok, map(), handle()} | {:ok, map()} | {:error, String.t()}
+  def doc_apply_updates_with_children_html(
+        %Tarnish.Html{ref: html_ref},
+        handle,
+        updates,
+        before_doc,
+        skip_first \\ %{},
+        opts \\ []
+      )
+      when is_reference(handle) and (is_list(updates) or is_binary(updates)) and
+             (is_map(before_doc) or is_binary(before_doc)) and is_map(skip_first) do
+    require_anchor = Keyword.get(opts, :require_anchor, true)
+    raw_json = Keyword.get(opts, :raw_json, false)
+
+    case @native.articulated_doc_apply_updates_with_children_html(
+           html_ref,
+           handle,
+           updates,
+           before_doc,
+           skip_first,
+           require_anchor,
+           raw_json
+         ) do
+      :dirty ->
+        @native.articulated_doc_apply_updates_with_children_html_dirty(
+          html_ref,
+          handle,
+          updates,
+          before_doc,
+          skip_first,
+          require_anchor,
+          raw_json
+        )
+
+      result ->
+        result
+    end
+  end
 end

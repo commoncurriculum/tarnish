@@ -384,8 +384,18 @@ impl<N: Clone> DomSerializer<N> {
         fragment: &Fragment<'static>,
         target: &mut T,
     ) -> Result<()> {
+        self.write_fragment_from(fragment, 0, target)
+    }
+
+    /// `serializeFragment`'s walk starting at child index `skip`, without copying a new `Fragment`.
+    pub fn write_fragment_from<T: Target<N>>(
+        &self,
+        fragment: &Fragment<'static>,
+        skip: usize,
+        target: &mut T,
+    ) -> Result<()> {
         let mut active: Vec<(Mark<'static>, T::Parent)> = Vec::new();
-        for node in fragment.children() {
+        for node in fragment.children().skip(skip) {
             let marks = node.marks();
             if !active.is_empty() || !marks.is_empty() {
                 let (mut keep, mut rendered) = (0, 0);

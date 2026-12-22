@@ -30,7 +30,21 @@ pub fn read<'a, T>(
     weight: usize,
     read: impl FnOnce(Json<'a, '_>) -> T,
 ) -> Result<T, Unread> {
-    let reading = Reading::new(term, weight);
+    let reading = Reading::new(term, weight, true);
+    let read = read(Json {
+        term,
+        reading: &reading,
+    });
+    reading.outcome(read)
+}
+
+/// Like [`read`], without tracking per-node `Open` frames for `share::json` write-back.
+pub fn read_untracked<'a, T>(
+    term: Term<'a>,
+    weight: usize,
+    read: impl FnOnce(Json<'a, '_>) -> T,
+) -> Result<T, Unread> {
+    let reading = Reading::new(term, weight, false);
     let read = read(Json {
         term,
         reading: &reading,
@@ -46,7 +60,7 @@ pub fn read_whole<'a, T, E>(
     weight: usize,
     read: impl FnOnce(Json<'a, '_>) -> Result<T, E>,
 ) -> Result<Result<T, E>, Unread> {
-    let reading = Reading::new(term, weight);
+    let reading = Reading::new(term, weight, true);
     let json = Json {
         term,
         reading: &reading,
@@ -72,6 +86,8 @@ pub struct Reading<'a> {
     heavy: Cell<bool>,
     /// Whether the weight it may read is bounded, as a light call's is.
     bounded: bool,
+    /// Whether to track `Open` frames for `share::json` write-back.
+    track_share: bool,
     /// The weight left to read.
     left: Cell<usize>,
     /// The maps being read as nodes and marks, innermost last.
@@ -147,11 +163,12 @@ struct GivenAttrs {
 }
 
 impl<'a> Reading<'a> {
-    fn new(term: Term<'a>, weight: usize) -> Reading<'a> {
+    fn new(term: Term<'a>, weight: usize, track_share: bool) -> Reading<'a> {
         Reading {
             refused: Cell::new(false),
             heavy: Cell::new(false),
             bounded: weight != usize::MAX,
+            track_share,
             left: Cell::new(weight),
             open: RefCell::new(Vec::new()),
             irregular: Cell::new(0),
@@ -161,10 +178,15 @@ impl<'a> Reading<'a> {
     }
 
     /// The binary of a field's name.
+    #[inline]
     fn name(&self, name: &str) -> Term<'a> {
-        match FIELDS.iter().position(|field| *field == name) {
-            Some(index) => self.names[index],
-            None => name.encode(self.names[0].get_env()),
+        match name {
+            "type" => self.names[0],
+            "text" => self.names[1],
+            "content" => self.names[2],
+            "marks" => self.names[3],
+            "attrs" => self.names[4],
+            _ => name.encode(self.names[0].get_env()),
         }
     }
 
@@ -290,15 +312,20 @@ impl<'a, 'r> Json<'a, 'r> {
                     None => self.refuse(Kind::Null),
                 }
             }
-            TermType::Integer if !fits_64_bits(term) && !self.reading.big_integer() => Kind::Null,
-            TermType::Integer => match integer(term) {
+            TermType::Integer => match integer_light(term, self.reading) {
                 Some((number, written)) => {
                     if !written {
                         self.reading.irregular();
                     }
                     Kind::Number(number)
                 }
-                None => self.refuse(Kind::Null),
+                None => {
+                    if self.reading.heavy.get() {
+                        Kind::Null
+                    } else {
+                        self.refuse(Kind::Null)
+                    }
+                }
             },
             TermType::Float => match term.decode::<f64>().ok().map(Number::from) {
                 Some(number) => {
@@ -660,6 +687,9 @@ impl<'a> read::Json<'a> for Json<'a, '_> {
     }
 
     fn fields<const N: usize>(self, keys: [&'static str; N]) -> [Option<Self>; N] {
+        if !self.reading.track_share {
+            return self.find(keys).0;
+        }
         let irregular = self.reading.irregular.get();
         let (fields, size) = self.find(keys);
         self.reading.open.borrow_mut().push(Open {
@@ -708,7 +738,9 @@ impl<'a> read::Json<'a> for Json<'a, '_> {
         match self.kind() {
             Kind::Object => {
                 let (values, given) = self.named(names);
-                if let Some(open) = self.reading.open.borrow_mut().last_mut() {
+                if self.reading.track_share
+                    && let Some(open) = self.reading.open.borrow_mut().last_mut()
+                {
                     open.attrs = Some(given);
                 }
                 Given::Named(values)
@@ -720,6 +752,9 @@ impl<'a> read::Json<'a> for Json<'a, '_> {
 
     /// Flags the node when the map isn't what `toJSON` writes for it.
     fn read_node(self, node: &ReadNode) -> bool {
+        if !self.reading.track_share {
+            return false;
+        }
         let regular = self.reading.close(
             node.fields,
             node.attrs,
@@ -733,6 +768,9 @@ impl<'a> read::Json<'a> for Json<'a, '_> {
     }
 
     fn read_mark(self, mark: &ReadMark) {
+        if !self.reading.track_share {
+            return;
+        }
         let rank = mark.rank;
         let regular = self.reading.close(
             mark.fields,
@@ -750,20 +788,27 @@ impl<'a> read::Json<'a> for Json<'a, '_> {
     }
 }
 
-fn fits_64_bits(term: Term) -> bool {
-    term.decode::<i64>().is_ok() || term.decode::<u64>().is_ok()
-}
-
 /// An integer as JSON reads what Jason writes for it: the nearest double, which past a
 /// double's range is ±Infinity. And whether JavaScript writes it back as the same integer.
-fn integer(term: Term) -> Option<(Number, bool)> {
-    let integer: i128 = match (term.decode::<i64>(), term.decode::<u64>()) {
-        (Ok(integer), _) => integer.into(),
-        (_, Ok(integer)) => integer.into(),
-        _ => {
-            let digits = term.decode::<BigInt>().ok()?.to_string();
-            return Some((Number::from(digits.parse::<f64>().ok()?), false));
+/// Small bigints (up to 1024 bits, covering all finite f64 integers like `123456789012345680000`)
+/// are decoded on the light scheduler without bouncing to dirty CPU.
+fn integer_light(term: Term, reading: &Reading) -> Option<(Number, bool)> {
+    let integer: i128 = if let Ok(i) = term.decode::<i64>() {
+        i.into()
+    } else if let Ok(u) = term.decode::<u64>() {
+        u.into()
+    } else {
+        let big = term.decode::<BigInt>().ok()?;
+        let bits = big.bits() as usize;
+        if reading.bounded && bits > 1024 {
+            reading.heavy.set(true);
+            return None;
         }
+        if !reading.weigh(bits / 4) {
+            return None;
+        }
+        let digits = big.to_string();
+        return Some((Number::from(digits.parse::<f64>().ok()?), false));
     };
     let number = Number::from(integer as f64);
     let written =
