@@ -86,9 +86,8 @@ fn html_parse_dirty<'a>(env: Env<'a>, html: ResourceArc<HtmlResource>, input: &s
 fn do_parse<'a>(env: Env<'a>, engine: &DynamicHtml, input: &str) -> Term<'a> {
     match engine.parse_html(input) {
         Ok(doc) => {
-            let val = doc.to_json().to_value();
             let mut writer = Writer::new(env);
-            let term = writer.write(&val);
+            let term = writer.fields(doc.view());
             (ok(), term).encode(env)
         }
         Err(err) => (error(), err.to_string()).encode(env),

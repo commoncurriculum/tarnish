@@ -250,4 +250,75 @@ defmodule Tarnish.Articulated do
     raw_json = Keyword.get(opts, :raw_json, false)
     @native.articulated_apply_updates_with_html_batch(html_ref, items, require_anchor, raw_json)
   end
+
+  @spec apply_updates_with_children_html(
+          Tarnish.Html.t(),
+          doc_input(),
+          String.t(),
+          [map()] | String.t(),
+          %{optional(String.t()) => non_neg_integer()},
+          keyword()
+        ) :: {:ok, map()} | {:error, String.t()}
+  def apply_updates_with_children_html(
+        %Tarnish.Html{ref: html_ref},
+        doc_json,
+        articulated_state,
+        updates,
+        skip_first \\ %{},
+        opts \\ []
+      )
+      when (is_map(doc_json) or is_binary(doc_json)) and is_binary(articulated_state) and
+             (is_list(updates) or is_binary(updates)) and is_map(skip_first) do
+    require_anchor = Keyword.get(opts, :require_anchor, true)
+    raw_json = Keyword.get(opts, :raw_json, false)
+
+    case @native.articulated_apply_updates_with_children_html(
+           html_ref,
+           doc_json,
+           articulated_state,
+           updates,
+           skip_first,
+           require_anchor,
+           raw_json
+         ) do
+      :dirty ->
+        @native.articulated_apply_updates_with_children_html_dirty(
+          html_ref,
+          doc_json,
+          articulated_state,
+          updates,
+          skip_first,
+          require_anchor,
+          raw_json
+        )
+
+      result ->
+        result
+    end
+  end
+
+  @spec apply_updates_with_children_html_batch(
+          Tarnish.Html.t(),
+          [{doc_input(), String.t(), [map()] | String.t()}],
+          %{optional(String.t()) => non_neg_integer()},
+          keyword()
+        ) :: [{:ok, map()} | {:error, String.t()}]
+  def apply_updates_with_children_html_batch(
+        %Tarnish.Html{ref: html_ref},
+        items,
+        skip_first \\ %{},
+        opts \\ []
+      )
+      when is_list(items) and is_map(skip_first) do
+    require_anchor = Keyword.get(opts, :require_anchor, true)
+    raw_json = Keyword.get(opts, :raw_json, false)
+
+    @native.articulated_apply_updates_with_children_html_batch(
+      html_ref,
+      items,
+      skip_first,
+      require_anchor,
+      raw_json
+    )
+  end
 end

@@ -195,6 +195,40 @@ defmodule Tarnish.NIF do
         do: :erlang.nif_error(:nif_not_loaded)
 
       @doc false
+      def articulated_apply_updates_with_children_html(
+            _html,
+            _doc,
+            _state,
+            _updates,
+            _skip_first,
+            _require_anchor,
+            _raw_json
+          ),
+          do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_apply_updates_with_children_html_dirty(
+            _html,
+            _doc,
+            _state,
+            _updates,
+            _skip_first,
+            _require_anchor,
+            _raw_json
+          ),
+          do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_apply_updates_with_children_html_batch(
+            _html,
+            _items,
+            _skip_first,
+            _require_anchor,
+            _raw_json
+          ),
+          do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
       def articulated_open(_schema, _doc, _state), do: :erlang.nif_error(:nif_not_loaded)
       @doc false
       def articulated_open_dirty(_schema, _doc, _state), do: :erlang.nif_error(:nif_not_loaded)

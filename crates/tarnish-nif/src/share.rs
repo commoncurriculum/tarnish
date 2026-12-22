@@ -18,6 +18,7 @@ const BYTES_PER_POSITION: usize = 4;
 const LOOK_AHEAD: usize = 32;
 
 /// Past the work a limit allows.
+#[derive(Debug)]
 pub struct TooBig;
 
 /// What the map a document's JSON shares is to the document `read` paired with it.
