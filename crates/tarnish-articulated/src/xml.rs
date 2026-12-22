@@ -40,7 +40,7 @@ struct EdgeBounds {
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct XmlOptions {
-    pub managed_block_attrs: HashMap<String, Vec<String>>,
+    managed_block_attrs: HashMap<String, Vec<String>>,
 }
 
 impl From<HashMap<String, Vec<String>>> for XmlOptions {
@@ -52,6 +52,7 @@ impl From<HashMap<String, Vec<String>>> for XmlOptions {
 }
 
 impl XmlOptions {
+    /// Parse a `managedBlockAttrs` JSON map (`{ "nodeType": ["attr1", ...] }`).
     #[must_use]
     pub fn from_json(val: Option<&Value>) -> Self {
         let mut managed_block_attrs = HashMap::new();
@@ -72,11 +73,7 @@ impl XmlOptions {
         }
     }
 
-    #[must_use]
-    pub fn from_map(managed_block_attrs: HashMap<String, Vec<String>>) -> Self {
-        Self::from(managed_block_attrs)
-    }
-
+    /// Return the managed attribute names configured for `node_name`.
     #[must_use]
     pub fn managed_for(&self, node_name: &str) -> &[String] {
         self.managed_block_attrs
@@ -84,6 +81,7 @@ impl XmlOptions {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Whether `attr_name` is managed on `node_name`.
     #[must_use]
     pub fn is_managed(&self, node_name: &str, attr_name: &str) -> bool {
         self.managed_for(node_name)
@@ -131,8 +129,10 @@ pub fn to_xml(doc: &Node<'_>, id_list: &IdList, opts: &XmlOptions) -> Result<Str
     Ok(out)
 }
 
+const MAX_XML_INDENT_SPACES: usize = 128;
+
 fn write_indent(spaces: usize, out: &mut String) {
-    for _ in 0..spaces {
+    for _ in 0..spaces.min(MAX_XML_INDENT_SPACES) {
         out.push(' ');
     }
 }
@@ -273,8 +273,10 @@ fn write_inline_inner(
         }
 
         if child.is_text() {
-            let text = child.text().and_then(|t| t.as_str()).unwrap_or("");
-            write_text_segment(text, offset, bounds.lead_end, bounds.tail_start, out);
+            if let Some(text) = child.text() {
+                let lossy = text.to_string_lossy();
+                write_text_segment(&lossy, offset, bounds.lead_end, bounds.tail_start, out);
+            }
         } else {
             let node_type = child.node_type();
             let name = node_type.name();

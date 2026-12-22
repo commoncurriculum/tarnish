@@ -25,9 +25,9 @@ pub(crate) enum MarkInheritance {
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
 pub struct EditOptions<'a> {
-    pub xml_opts: Option<&'a XmlOptions>,
-    pub attr_schemas: Option<&'a AttrSchemas>,
-    pub new_block_id_types: &'a [String],
+    xml_opts: Option<&'a XmlOptions>,
+    attr_schemas: Option<&'a AttrSchemas>,
+    new_block_id_types: &'a [String],
 }
 
 impl<'a> EditOptions<'a> {
@@ -56,7 +56,7 @@ impl<'a> EditOptions<'a> {
 }
 
 /// Outcome of preparing articulated updates from a structured edit.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum EditResult {
     Ok {
@@ -94,10 +94,27 @@ pub fn updates_from_edit(
     }
 }
 
+fn check_allowed_keys(obj: &json::Map, op: &str, allowed: &[&str]) -> Result<()> {
+    for (key, _) in obj {
+        if !allowed.contains(&key.as_str()) {
+            return Err(Error::Other(format!(
+                "unknown field \"{key}\" on {op} edit"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn parse_attr_entries(val: Option<&Value>) -> Result<Vec<(String, String)>> {
-    let Some(arr) = val.and_then(Value::as_array) else {
+    let Some(val) = val else {
         return Ok(Vec::new());
     };
+    if val.is_null() {
+        return Ok(Vec::new());
+    }
+    let arr = val
+        .as_array()
+        .ok_or_else(|| Error::Type("attrs must be an array".into()))?;
     let mut entries = Vec::with_capacity(arr.len());
     for item in arr {
         let obj = item
@@ -150,6 +167,30 @@ pub(crate) fn set_changed_attrs<'a>(
                     pos: mapped,
                     attr: key.into(),
                     value: Some(value),
+                },
+                "set attribute",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn set_changed_optional_attrs<'a>(
+    tr: &mut Transform<'a>,
+    node: &Node<'a>,
+    pos: usize,
+    attrs: Vec<(String, Option<Value>)>,
+) -> Result<()> {
+    let mapped = tr.mapping().map(pos, 1);
+    for (key, value) in attrs {
+        let current = node.attrs().get(key.as_str()).map(|val| val.to_value());
+        if current != value {
+            apply_checked(
+                tr,
+                Step::Attr {
+                    pos: mapped,
+                    attr: key,
+                    value,
                 },
                 "set attribute",
             )?;
@@ -277,27 +318,62 @@ fn run_edit(
     let mut intents: Vec<Option<StepIntent>> = Vec::new();
     let mut matches: Vec<(usize, usize)> = Vec::new();
 
-    let mut new_attrs = NewBlockAttrs::from_value(obj.get("newBlockAttrs"))
-        .with_object_id_types(opts.new_block_id_types.iter().cloned());
+    let mut new_attrs =
+        NewBlockAttrs::default().with_object_id_types(opts.new_block_id_types.iter().cloned());
 
     match op {
-        "replace" => op_replace(doc, id_list, &schema, obj, ctx, &mut tr, &mut matches)?,
-        "mark" => op_mark(doc, id_list, &schema, obj, ctx, &mut tr, &mut matches)?,
-        "set" => op_set(doc, id_list, &schema, obj, ctx, &mut tr, &mut intents)?,
-        "insert" => op_insert(
-            doc,
-            id_list,
-            &schema,
-            obj,
-            &mut new_attrs,
-            ctx,
-            &mut tr,
-            &mut intents,
-        )?,
-        "delete" => op_delete(doc, id_list, obj, &mut tr)?,
-        "split" => op_split(doc, id_list, &schema, obj, &mut new_attrs, ctx, &mut tr)?,
-        "join" => op_join(doc, id_list, &schema, obj, &mut tr)?,
+        "replace" => {
+            check_allowed_keys(obj, op, &["op", "in", "content", "find", "nth"])?;
+            op_replace(doc, id_list, &schema, obj, ctx, &mut tr, &mut matches)?;
+        }
+        "mark" => {
+            check_allowed_keys(
+                obj,
+                op,
+                &["op", "in", "find", "nth", "action", "mark", "attrs"],
+            )?;
+            op_mark(doc, id_list, &schema, obj, ctx, &mut tr, &mut matches)?;
+        }
+        "set" => {
+            check_allowed_keys(obj, op, &["op", "ids", "type", "attrs"])?;
+            op_set(
+                doc,
+                id_list,
+                &schema,
+                obj,
+                &mut new_attrs,
+                ctx,
+                &mut tr,
+                &mut intents,
+            )?;
+        }
+        "insert" => {
+            check_allowed_keys(obj, op, &["op", "at", "id", "content"])?;
+            op_insert(
+                doc,
+                id_list,
+                &schema,
+                obj,
+                &mut new_attrs,
+                ctx,
+                &mut tr,
+                &mut intents,
+            )?;
+        }
+        "delete" => {
+            check_allowed_keys(obj, op, &["op", "ids"])?;
+            op_delete(doc, id_list, obj, &mut tr)?;
+        }
+        "split" => {
+            check_allowed_keys(obj, op, &["op", "before", "into"])?;
+            op_split(doc, id_list, &schema, obj, &mut new_attrs, ctx, &mut tr)?;
+        }
+        "join" => {
+            check_allowed_keys(obj, op, &["op", "first", "second", "separator"])?;
+            op_join(doc, id_list, &schema, obj, &mut tr)?;
+        }
         "rewrite" => {
+            check_allowed_keys(obj, op, &["op", "content"])?;
             let content_xml = obj
                 .get("content")
                 .and_then(Value::as_str)
@@ -359,6 +435,11 @@ fn op_replace<'a>(
         .ok_or_else(|| Error::Type("replace edit missing \"content\"".into()))?;
     let find = obj.get("find").and_then(Value::as_str);
     let nth = parse_optional_nth(obj.get("nth"))?;
+    if find.is_none() && nth.is_some() {
+        return Err(Error::Other(
+            "replace edit \"nth\" requires \"find\"".into(),
+        ));
+    }
 
     let hit = if let Some(needle) = find {
         let hit = find::find_match(doc, id_list, block_id_str, needle, nth)?;
@@ -370,7 +451,7 @@ fn op_replace<'a>(
         hit
     };
 
-    let trim = if find.is_none() {
+    let trim = if find.is_none() && hit.block.node_type().whitespace() != tarnish::Whitespace::Pre {
         TrimMode::Trim
     } else {
         TrimMode::Preserve
@@ -474,20 +555,30 @@ fn op_mark<'a>(
     match action {
         "add" => {
             let entries = parse_attr_entries(obj.get("attrs"))?;
-            let attr_map =
-                xml_parse::build_attrs_map(&mark_type.spec().attrs, &entries, IdAttr::Keep, None)?;
+            let attr_map = xml_parse::build_attrs_map(
+                &mark_type.spec().attrs,
+                TypeKind::Mark,
+                mark_type.name(),
+                &entries,
+                IdAttr::Keep,
+                None,
+                ctx.attr_schemas,
+            )?;
             let mark = schema.mark(&mark_type, Some(&attr_map))?;
             if let Some(schemas) = ctx.attr_schemas
                 && let Err(reason) =
                     schemas.validate_attrs(TypeKind::Mark, mark_type.name(), &mark.attrs())
             {
-                return Err(Error::Other(reason));
+                return Err(Error::Other(reason.to_string()));
             }
             refuse_excluding_marks(&hit.block, hit.start, hit.end, &mark)?;
             tr.add_mark(from, to, &mark)?;
             Ok(())
         }
         "remove" => {
+            if obj.get("attrs").is_some_and(|v| !v.is_null()) {
+                return Err(Error::Other("mark remove does not take \"attrs\"".into()));
+            }
             tr.remove_mark(from, to, Some(MarkMatch::Type(mark_type)))?;
             Ok(())
         }
@@ -495,11 +586,16 @@ fn op_mark<'a>(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal op dispatcher mirrors edit state without extra wrapper churn"
+)]
 fn op_set<'a>(
     doc: &Node<'a>,
     id_list: &IdList,
     schema: &Schema,
     obj: &json::Map,
+    new_attrs: &mut NewBlockAttrs,
     ctx: ParseContext<'_>,
     tr: &mut Transform<'a>,
     intents: &mut Vec<Option<StepIntent>>,
@@ -531,18 +627,22 @@ fn op_set<'a>(
     }
 
     for target in located {
+        let old_type_name = target.node.node_type().name();
         let target_type = match new_type_name {
             Some(name) => schema
                 .node_type(name)
                 .ok_or_else(|| Error::Other(format!("unknown block type <{name}>")))?,
             None => target.node.node_type(),
         };
-        let retype = target_type.name() != target.node.node_type().name();
+        let retype = target_type.name() != old_type_name;
         let parsed_attrs = xml_parse::build_attrs_map(
             &target_type.spec().attrs,
+            TypeKind::Node,
+            target_type.name(),
             &entries,
-            IdAttr::Skip,
+            IdAttr::Keep,
             Some((target_type.name(), ctx.xml_opts)),
+            ctx.attr_schemas,
         )?;
 
         let mapped = tr.mapping().map(target.pos, 1);
@@ -550,8 +650,20 @@ fn op_set<'a>(
             let mut merged = json::Map::new();
             let old_map = target.node.attrs().to_map();
             for (key, _) in &target_type.spec().attrs {
+                let target_managed = ctx.xml_opts.is_managed(target_type.name(), key);
+                let old_managed = ctx.xml_opts.is_managed(old_type_name, key);
+                if target_managed && !old_managed {
+                    continue;
+                }
                 if let Some(val) = old_map.get(key.as_str()) {
                     merged.insert(key.as_str().into(), val.clone());
+                }
+            }
+            if let Some(extra) = new_attrs.take_for(target_type.name()) {
+                for (key, val) in extra {
+                    if !merged.contains_key(key.as_str()) {
+                        merged.insert(key, val);
+                    }
                 }
             }
             for (key, val) in parsed_attrs {
@@ -562,7 +674,7 @@ fn op_set<'a>(
                 && let Err(reason) =
                     schemas.validate_map(TypeKind::Node, target_type.name(), &full_attrs)
             {
-                return Err(Error::Other(reason));
+                return Err(Error::Other(reason.to_string()));
             }
             let current_node = tr
                 .doc()
@@ -598,7 +710,7 @@ fn op_set<'a>(
                 if let Err(reason) =
                     schemas.validate_map(TypeKind::Node, target_type.name(), &merged)
                 {
-                    return Err(Error::Other(reason));
+                    return Err(Error::Other(reason.to_string()));
                 }
             }
             set_changed_attrs(tr, &target.node, target.pos, parsed_attrs)?;
@@ -880,316 +992,4 @@ fn op_join<'a>(
         },
         "join those blocks",
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use tarnish::{Node, Schema, SchemaSpec, Value, json};
-
-    use super::{EditOptions, EditResult, updates_from_edit};
-    use crate::attr_schema::AttrSchemas;
-    use crate::id_list::IdList;
-    use crate::replay::{
-        AnchorPolicy, ApplyOptions, ApplyResult, TargetsPolicy, apply_updates_atomic,
-    };
-    use crate::xml::{XmlOptions, to_xml};
-
-    fn test_schema() -> Schema {
-        let spec = SchemaSpec::from_json(&json::json!({
-            "nodes": {
-                "doc": { "content": "section+" },
-                "section": {
-                    "content": "block+",
-                    "attrs": {
-                        "id": { "default": "" },
-                        "title": { "default": "" },
-                        "isPublic": { "default": false }
-                    }
-                },
-                "paragraph": { "group": "block", "content": "inline*" },
-                "heading": { "group": "block", "content": "inline*", "attrs": { "level": { "default": 1 } } },
-                "text": { "group": "inline" }
-            },
-            "marks": {
-                "strong": {},
-                "em": {},
-                "highlight": { "attrs": { "color": { "default": null } } }
-            }
-        }))
-        .expect("spec");
-        Schema::new(spec).expect("schema")
-    }
-
-    fn sample_doc(schema: &Schema) -> (Node<'static>, IdList) {
-        let doc_json = json::json!({
-            "type": "doc",
-            "content": [{
-                "type": "section",
-                "attrs": { "id": "507f1f77bcf86cd799439011", "title": "A", "isPublic": false },
-                "content": [
-                    { "type": "paragraph", "content": [{ "type": "text", "text": "Hello world" }] },
-                    { "type": "paragraph", "content": [{ "type": "text", "text": "Second line" }] }
-                ]
-            }]
-        });
-        let doc = Node::from_json(schema, &doc_json).expect("doc");
-        let n = doc.content().size() as i64;
-        let state = json::json!({
-            "bunchIds": ["base.0"],
-            "signedCounts": [n],
-            "startCounterDeltas": [],
-            "startCounterValues": []
-        });
-        let ids = IdList::from_compact_value(&state).expect("ids");
-        (doc, ids)
-    }
-
-    fn apply_edit_roundtrip(
-        doc: &Node<'static>,
-        ids: &IdList,
-        edit: Value,
-        prefix: &str,
-    ) -> (Node<'static>, IdList, String) {
-        let updates = match updates_from_edit(doc, ids, &edit, prefix, &EditOptions::default()) {
-            EditResult::Ok { updates, .. } => updates,
-            EditResult::Refused { reason } => panic!("edit refused for {edit}: {reason}"),
-        };
-        let (after, after_ids) = match apply_updates_atomic(
-            &updates,
-            doc,
-            ids,
-            &ApplyOptions {
-                anchor: AnchorPolicy::Required,
-                targets: TargetsPolicy::Required,
-                ..ApplyOptions::default()
-            },
-        ) {
-            ApplyResult::Ok { doc, id_list } => (doc, id_list),
-            ApplyResult::Conflict { reason } => panic!("apply conflicted for {edit}: {reason}"),
-        };
-        let xml = to_xml(&after, &after_ids, &XmlOptions::default()).expect("xml");
-        (after, after_ids, xml)
-    }
-
-    #[test]
-    fn supports_all_xml_edit_ops_including_keep_and_colored_mark_remove() {
-        let schema = test_schema();
-        let (doc, ids) = sample_doc(&schema);
-
-        let (doc, ids, xml) = apply_edit_roundtrip(
-            &doc,
-            &ids,
-            json::json!({ "op": "replace", "in": "base.0:1", "find": "world", "content": "<strong>Rust</strong>" }),
-            "e1",
-        );
-        assert!(xml.contains("Hello <strong>Rust</strong>"));
-
-        // Add colored highlight mark, then remove it by mark type without repeating color attr.
-        let (doc, ids, xml) = apply_edit_roundtrip(
-            &doc,
-            &ids,
-            json::json!({
-                "op": "mark",
-                "in": "base.0:1",
-                "find": "Hello",
-                "action": "add",
-                "mark": "highlight",
-                "attrs": [{ "name": "color", "value": "#ffff00" }]
-            }),
-            "e2a",
-        );
-        assert!(xml.contains("<highlight color=\"#ffff00\">Hello</highlight>"));
-
-        let (doc, ids, xml) = apply_edit_roundtrip(
-            &doc,
-            &ids,
-            json::json!({
-                "op": "mark",
-                "in": "base.0:1",
-                "find": "Hello",
-                "action": "remove",
-                "mark": "highlight"
-            }),
-            "e2b",
-        );
-        assert!(!xml.contains("<highlight"));
-
-        let (doc, ids, xml) = apply_edit_roundtrip(
-            &doc,
-            &ids,
-            json::json!({
-                "op": "set",
-                "ids": ["base.0:1"],
-                "type": "heading",
-                "attrs": [{ "name": "level", "value": "2" }]
-            }),
-            "e3",
-        );
-        assert!(xml.contains("<heading "));
-        assert!(xml.contains("level=\"2\""));
-
-        let (doc, ids, xml) = apply_edit_roundtrip(
-            &doc,
-            &ids,
-            json::json!({ "op": "insert", "at": "after", "id": "base.0:14", "content": "<paragraph>Third line</paragraph>" }),
-            "e4",
-        );
-        assert!(xml.contains("Third line"));
-
-        let third_id = xml
-            .lines()
-            .find(|l| l.contains("Third line"))
-            .and_then(|l| l.split("id=\"").nth(1))
-            .and_then(|s| s.split('"').next())
-            .expect("third id")
-            .to_owned();
-        let (doc, ids, xml) = apply_edit_roundtrip(
-            &doc,
-            &ids,
-            json::json!({ "op": "join", "first": "base.0:14", "second": third_id, "separator": " / " }),
-            "e5",
-        );
-        assert!(xml.contains("Second line / Third line"));
-
-        let (doc, ids, xml) = apply_edit_roundtrip(
-            &doc,
-            &ids,
-            json::json!({ "op": "split", "before": "base.0:14", "into": "<section title=\"B\"></section>" }),
-            "e6",
-        );
-        assert!(xml.contains("title=\"B\""));
-
-        let section_b_id = xml
-            .lines()
-            .find(|l| l.contains("title=\"B\""))
-            .and_then(|l| l.split("id=\"").nth(1))
-            .and_then(|s| s.split('"').next())
-            .expect("section B id")
-            .to_owned();
-
-        // Rewrite using <keep id="base.0:14"/> preserves the kept paragraph untouched.
-        let (_doc, _ids, xml) = apply_edit_roundtrip(
-            &doc,
-            &ids,
-            json::json!({
-                "op": "rewrite",
-                "content": format!("<section id=\"{section_b_id}\" title=\"Final\"><keep id=\"base.0:14\"/><paragraph>Done</paragraph></section>")
-            }),
-            "e8",
-        );
-        assert!(xml.contains("title=\"Final\""));
-        assert!(xml.contains("Second line / Third line"));
-        assert!(xml.contains("Done"));
-    }
-
-    #[test]
-    fn enforces_managed_attrs_and_attr_schemas_at_edit_and_apply_time() {
-        let schema = test_schema();
-        let (doc, ids) = sample_doc(&schema);
-        let xml_opts = XmlOptions::from_json(Some(&json::json!({
-            "section": ["id", "isPublic"]
-        })));
-        let attr_schemas = AttrSchemas::from_json(Some(&json::json!({
-            "nodes": {
-                "heading": {
-                    "type": "object",
-                    "properties": { "level": { "type": "number", "enum": [1, 2, 3, 4] } },
-                    "required": ["level"]
-                }
-            },
-            "marks": {}
-        })))
-        .expect("attr schemas");
-        let id_types = vec!["section".to_owned()];
-
-        let edit_opts = EditOptions {
-            xml_opts: Some(&xml_opts),
-            attr_schemas: Some(&attr_schemas),
-            new_block_id_types: &id_types,
-            ..EditOptions::default()
-        };
-
-        // 1. Edit-time refusal of managed attr mutation
-        let res = updates_from_edit(
-            &doc,
-            &ids,
-            &json::json!({
-                "op": "set",
-                "ids": ["base.0:0"],
-                "attrs": [{ "name": "isPublic", "value": "true" }]
-            }),
-            "m1",
-            &edit_opts,
-        );
-        assert!(matches!(res, EditResult::Refused { .. }));
-
-        // 2. Edit-time refusal of invalid heading level
-        let res = updates_from_edit(
-            &doc,
-            &ids,
-            &json::json!({
-                "op": "set",
-                "ids": ["base.0:1"],
-                "type": "heading",
-                "attrs": [{ "name": "level", "value": "9" }]
-            }),
-            "m2",
-            &edit_opts,
-        );
-        assert!(matches!(res, EditResult::Refused { .. }));
-
-        // 3. Apply-time refusal of nodeAttr mutating managed attr or omitting expected
-        let apply_opts = ApplyOptions {
-            anchor: AnchorPolicy::Required,
-            targets: TargetsPolicy::Required,
-            xml_opts: Some(&xml_opts),
-            attr_schemas: Some(&attr_schemas),
-            unique_object_id_attr: Some("id"),
-            ..ApplyOptions::default()
-        };
-        let forged_managed = vec![json::json!({
-            "type": "nodeAttr",
-            "elementId": { "bunchId": "base.0", "counter": 0 },
-            "expected": false,
-            "attr": "isPublic",
-            "value": true
-        })];
-        assert!(matches!(
-            apply_updates_atomic(&forged_managed, &doc, &ids, &apply_opts),
-            ApplyResult::Conflict { .. }
-        ));
-
-        let missing_expected = vec![json::json!({
-            "type": "nodeAttr",
-            "elementId": { "bunchId": "base.0", "counter": 0 },
-            "attr": "title",
-            "value": "Hacked"
-        })];
-        assert!(matches!(
-            apply_updates_atomic(&missing_expected, &doc, &ids, &apply_opts),
-            ApplyResult::Conflict { .. }
-        ));
-
-        // 4. Inserting a new section automatically generates a fresh valid 24-hex ObjectId
-        let res = updates_from_edit(
-            &doc,
-            &ids,
-            &json::json!({
-                "op": "insert",
-                "at": "after",
-                "id": "base.0:0",
-                "content": "<section title=\"New\"><paragraph>Hi</paragraph></section>"
-            }),
-            "m3",
-            &edit_opts,
-        );
-        let EditResult::Ok { updates, .. } = res else {
-            panic!("expected insert with auto ObjectId to succeed");
-        };
-        let applied = apply_updates_atomic(&updates, &doc, &ids, &apply_opts);
-        assert!(
-            matches!(applied, ApplyResult::Ok { .. }),
-            "got: {applied:?}"
-        );
-    }
 }

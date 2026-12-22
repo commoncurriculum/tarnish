@@ -6,12 +6,11 @@
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use tarnish::js::stack;
 use tarnish::{Error, Fragment, Mark, Node, NodeType, Result, Schema, Value, json};
 
 use crate::attr_schema::{AttrSchemas, TypeKind};
-use crate::object_id::generate_object_id;
 use crate::xml::XmlOptions;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,14 +174,22 @@ pub fn parse_xml_fragment(input: &str) -> Result<Vec<XmlNode>> {
     Ok(root)
 }
 
-/// Coerce an XML string attribute value using the schema attribute's default type when available,
-/// falling back to JSON parsing for numbers/booleans/objects/arrays or verbatim string.
+/// Coerce an XML string attribute value using compiled [`AttrSchemas`] first (preserving verbatim
+/// strings for string-only / `string | null` attributes), then falling back to the ProseMirror
+/// schema attribute default type and JSON parsing.
 #[must_use]
-pub fn decode_attr_value(
+pub(crate) fn decode_attr_value(
     spec_attrs: &[(String, tarnish::AttributeSpec)],
+    kind: TypeKind,
+    type_name: &str,
     name: &str,
     raw: &str,
+    attr_schemas: Option<&AttrSchemas>,
 ) -> Value {
+    if attr_schemas.is_some_and(|schemas| schemas.is_string_only_attr(kind, type_name, name)) {
+        return Value::String(raw.into());
+    }
+
     let default = spec_attrs
         .iter()
         .find(|(key, _)| key == name)
@@ -223,13 +230,21 @@ fn is_json_number(raw: &str) -> bool {
 
 pub(crate) fn build_attrs_map(
     spec_attrs: &[(String, tarnish::AttributeSpec)],
+    kind: TypeKind,
+    type_name: &str,
     entries: &[(String, String)],
     id_attr: IdAttr,
     managed_block_node: Option<(&str, &XmlOptions)>,
+    attr_schemas: Option<&AttrSchemas>,
 ) -> Result<json::Map> {
     let mut map = json::Map::new();
+    let mut seen_id = false;
     for (key, value) in entries {
         if id_attr == IdAttr::Skip && key == "id" {
+            if seen_id {
+                return Err(Error::Other("duplicate attribute \"id\"".into()));
+            }
+            seen_id = true;
             continue;
         }
         if let Some((node_name, xml_opts)) = managed_block_node
@@ -242,9 +257,12 @@ pub(crate) fn build_attrs_map(
         if !spec_attrs.iter().any(|(name, _)| name == key) {
             return Err(Error::Other(format!("unknown attribute \"{key}\"")));
         }
+        if map.contains_key(key.as_str()) {
+            return Err(Error::Other(format!("duplicate attribute \"{key}\"")));
+        }
         map.insert(
             key.as_str().into(),
-            decode_attr_value(spec_attrs, key, value),
+            decode_attr_value(spec_attrs, kind, type_name, key, value, attr_schemas),
         );
     }
     Ok(map)
@@ -271,16 +289,62 @@ pub(crate) fn parse_inline_nodes(
     Ok(out)
 }
 
-/// Build inline ProseMirror nodes from already-parsed XML children.
+/// Build inline ProseMirror nodes from already-parsed XML children, optionally trimming leading
+/// and trailing whitespace across edge text nodes.
 pub(crate) fn collect_inline_from_xml(
     schema: &Schema,
     nodes: &[XmlNode],
+    trim: TrimMode,
     ctx: ParseContext<'_>,
 ) -> Result<Vec<Node<'static>>> {
-    let mut out = Vec::with_capacity(nodes.len());
+    let trimmed_storage: Vec<XmlNode>;
+    let slice = if trim == TrimMode::Trim {
+        trimmed_storage = trim_edge_xml_whitespace(nodes);
+        trimmed_storage.as_slice()
+    } else {
+        nodes
+    };
+    let mut out = Vec::with_capacity(slice.len());
     let mut active_marks = Vec::new();
-    collect_inline(schema, nodes, &mut active_marks, ctx, &mut out)?;
+    collect_inline(schema, slice, &mut active_marks, ctx, &mut out)?;
     Ok(out)
+}
+
+fn trim_edge_xml_whitespace(nodes: &[XmlNode]) -> Vec<XmlNode> {
+    let mut out: Vec<XmlNode> = nodes.to_vec();
+    while let Some(first) = out.first_mut() {
+        match first {
+            XmlNode::Text(text) => {
+                let trimmed = text.trim_start();
+                if trimmed.is_empty() {
+                    out.remove(0);
+                } else {
+                    if trimmed.len() != text.len() {
+                        *text = trimmed.to_owned();
+                    }
+                    break;
+                }
+            }
+            XmlNode::Element { .. } => break,
+        }
+    }
+    while let Some(last) = out.last_mut() {
+        match last {
+            XmlNode::Text(text) => {
+                let trimmed = text.trim_end();
+                if trimmed.is_empty() {
+                    out.pop();
+                } else {
+                    if trimmed.len() != text.len() {
+                        *text = trimmed.to_owned();
+                    }
+                    break;
+                }
+            }
+            XmlNode::Element { .. } => break,
+        }
+    }
+    out
 }
 
 fn collect_inline(
@@ -313,14 +377,37 @@ fn collect_inline_inner(
                 children,
             } => {
                 if let Some(mark_type) = schema.mark_type(tag) {
-                    let attr_map =
-                        build_attrs_map(&mark_type.spec().attrs, attrs, IdAttr::Keep, None)?;
+                    if children.is_empty() {
+                        return Err(Error::Other(format!("<{tag}> mark has no content")));
+                    }
+                    let attr_map = build_attrs_map(
+                        &mark_type.spec().attrs,
+                        TypeKind::Mark,
+                        mark_type.name(),
+                        attrs,
+                        IdAttr::Keep,
+                        None,
+                        ctx.attr_schemas,
+                    )?;
                     let mark = schema.mark(&mark_type, Some(&attr_map))?;
                     if let Some(schemas) = ctx.attr_schemas
-                        && let Err(reason) =
+                        && let Err(err) =
                             schemas.validate_attrs(TypeKind::Mark, mark_type.name(), &mark.attrs())
                     {
-                        return Err(Error::Other(reason));
+                        return Err(Error::Other(err.to_string()));
+                    }
+                    for existing in active_marks.iter() {
+                        let existing_type = existing.mark_type();
+                        if existing_type.name() != mark_type.name()
+                            && (mark_type.excludes(&existing_type)
+                                || existing_type.excludes(&mark_type))
+                        {
+                            return Err(Error::Other(format!(
+                                "<{}> excludes <{}>",
+                                mark_type.name(),
+                                existing_type.name()
+                            )));
+                        }
                     }
                     active_marks.push(mark);
                     let res = collect_inline(schema, children, active_marks, ctx, out);
@@ -332,9 +419,21 @@ fn collect_inline_inner(
                             "<{tag}> is a block node, not inline content"
                         )));
                     }
-                    let attr_map =
-                        build_attrs_map(&node_type.spec().attrs, attrs, IdAttr::Keep, None)?;
+                    let attr_map = build_attrs_map(
+                        &node_type.spec().attrs,
+                        TypeKind::Node,
+                        node_type.name(),
+                        attrs,
+                        IdAttr::Keep,
+                        None,
+                        ctx.attr_schemas,
+                    )?;
                     let content = if node_type.is_leaf() {
+                        if !children.is_empty() {
+                            return Err(Error::Other(format!(
+                                "<{tag}> is a leaf node and cannot have content"
+                            )));
+                        }
                         Fragment::empty()
                     } else {
                         let mut inner = Vec::with_capacity(children.len());
@@ -345,13 +444,13 @@ fn collect_inline_inner(
                     let created =
                         node_type.create_checked(Some(&attr_map), content, active_marks)?;
                     if let Some(schemas) = ctx.attr_schemas
-                        && let Err(reason) = schemas.validate_attrs(
+                        && let Err(err) = schemas.validate_attrs(
                             TypeKind::Node,
                             node_type.name(),
                             &created.attrs(),
                         )
                     {
-                        return Err(Error::Other(reason));
+                        return Err(Error::Other(err.to_string()));
                     }
                     out.push(created);
                 } else {
@@ -363,60 +462,15 @@ fn collect_inline_inner(
     Ok(())
 }
 
-#[derive(Clone, Debug)]
-struct AttrQueue {
-    items: Vec<json::Map>,
-    next_index: usize,
-}
-
-/// Optional per-node-type default attributes for newly created blocks (for example, fresh IDs on
-/// inserted or split blocks). Supports both lazy ObjectId generation via `new_block_id_types` and
-/// explicit caller-supplied queues.
+/// Per-node-type lazy ObjectId generation for newly created blocks (inserted, split, or rewritten).
 #[derive(Clone, Debug, Default)]
-pub struct NewBlockAttrs {
-    queues: FxHashMap<String, AttrQueue>,
+pub(crate) struct NewBlockAttrs {
     id_types: FxHashSet<String>,
 }
 
 impl NewBlockAttrs {
     #[must_use]
-    pub fn from_value(val: Option<&Value>) -> Self {
-        let mut queues = FxHashMap::default();
-        if let Some(obj) = val.and_then(Value::as_object) {
-            for (tag, entry) in obj {
-                if let Some(arr) = entry.as_array() {
-                    let items: Vec<json::Map> = arr
-                        .iter()
-                        .filter_map(|item| item.as_object().cloned())
-                        .collect();
-                    if !items.is_empty() {
-                        queues.insert(
-                            tag.to_string(),
-                            AttrQueue {
-                                items,
-                                next_index: 0,
-                            },
-                        );
-                    }
-                } else if let Some(map) = entry.as_object() {
-                    queues.insert(
-                        tag.to_string(),
-                        AttrQueue {
-                            items: vec![map.clone()],
-                            next_index: 0,
-                        },
-                    );
-                }
-            }
-        }
-        Self {
-            queues,
-            id_types: FxHashSet::default(),
-        }
-    }
-
-    #[must_use]
-    pub fn with_object_id_types<I, S>(mut self, types: I) -> Self
+    pub(crate) fn with_object_id_types<I, S>(mut self, types: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
@@ -425,28 +479,17 @@ impl NewBlockAttrs {
         self
     }
 
-    pub fn take_for(&mut self, tag: &str) -> Option<json::Map> {
-        let mut base = if let Some(queue) = self.queues.get_mut(tag) {
-            let chosen = queue
-                .items
-                .get(queue.next_index)
-                .or_else(|| queue.items.last())
-                .cloned();
-            if queue.next_index < queue.items.len() {
-                queue.next_index += 1;
-            }
-            chosen
+    pub(crate) fn take_for(&mut self, tag: &str) -> Option<json::Map> {
+        if self.id_types.contains(tag) {
+            let mut map = json::Map::new();
+            map.insert(
+                "id".into(),
+                Value::String(crate::object_id::generate_object_id().into()),
+            );
+            Some(map)
         } else {
             None
-        };
-
-        if self.id_types.contains(tag) {
-            let map = base.get_or_insert_with(json::Map::new);
-            map.entry("id")
-                .or_insert_with(|| Value::String(generate_object_id().into()));
         }
-
-        base
     }
 }
 
@@ -535,20 +578,31 @@ fn build_block_node_step(
     let mut attr_map = new_attrs.take_for(tag).unwrap_or_default();
     let xml_attrs = build_attrs_map(
         &node_type.spec().attrs,
+        TypeKind::Node,
+        node_type.name(),
         attrs,
         IdAttr::Skip,
         Some((node_type.name(), ctx.xml_opts)),
+        ctx.attr_schemas,
     )?;
     for (key, value) in xml_attrs {
         attr_map.insert(key, value);
     }
 
     let content = if node_type.is_leaf() {
+        if !children.is_empty() {
+            return Err(Error::Other(format!(
+                "<{tag}> is a leaf node and cannot have content"
+            )));
+        }
         Fragment::empty()
     } else if node_type.inline_content() {
-        let mut inline = Vec::with_capacity(children.len());
-        let mut marks = Vec::new();
-        collect_inline(schema, children, &mut marks, ctx, &mut inline)?;
+        let trim = if node_type.whitespace() == tarnish::Whitespace::Pre {
+            TrimMode::Preserve
+        } else {
+            TrimMode::Trim
+        };
+        let inline = collect_inline_from_xml(schema, children, trim, ctx)?;
         Fragment::from_array(inline)
     } else {
         let mut blocks = Vec::with_capacity(children.len());
@@ -574,10 +628,9 @@ fn build_block_node_step(
         ContentCheck::Unchecked => node_type.create(Some(&attr_map), content, &[])?,
     };
     if let Some(schemas) = ctx.attr_schemas
-        && let Err(reason) =
-            schemas.validate_attrs(TypeKind::Node, node_type.name(), &created.attrs())
+        && let Err(err) = schemas.validate_attrs(TypeKind::Node, node_type.name(), &created.attrs())
     {
-        return Err(Error::Other(reason));
+        return Err(Error::Other(err.to_string()));
     }
     Ok(created)
 }

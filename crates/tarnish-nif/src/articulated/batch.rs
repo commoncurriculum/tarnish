@@ -3,15 +3,16 @@
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use rustler::{Encoder, Env, NifResult, Term};
 use tarnish::Node;
-use tarnish_articulated::{ApplyResult, EditResult, IdList, XmlOptions};
+use tarnish_articulated::{ApplyResult, ArticulatedPolicy, EditResult, IdList, XmlOptions};
 
 use super::codec::{
-    ApplyOpts, RenderedHtml, ShareMode, TargetSchema, atoms, decode_managed_attrs_override,
-    encode_applied_payload, encode_conflict, encode_doc_unlimited, encode_edit_result, read_doc,
-    render_html_for_mode,
+    ApplyOpts, DocEncoding, DocSource, RenderedHtml, ShareMode, TargetSchema, atoms,
+    decode_managed_attrs_override, encode_applied_payload, encode_conflict, encode_doc_unlimited,
+    encode_edit_result, read_doc, render_html_for_mode,
 };
-use crate::html::JsonInput;
+use crate::html::{JsonInput, MAX_BATCH_ITEMS};
 use crate::prosemirror::DIRTY;
+use crate::share::Base;
 use crate::term::Reader;
 
 struct XmlBatchItem {
@@ -22,14 +23,14 @@ struct XmlBatchItem {
 struct EditBatchItem {
     doc: Result<Node<'static>, String>,
     state: String,
-    edit: JsonInput,
+    edit: Result<JsonInput, String>,
     bunch_prefix: String,
 }
 
 struct ApplyBatchItem {
     doc: Result<Node<'static>, String>,
     state: String,
-    updates: JsonInput,
+    updates: Result<JsonInput, String>,
 }
 
 struct AppliedDoc {
@@ -51,21 +52,26 @@ pub(super) fn articulated_to_xml_batch<'a>(
     items: Vec<(Term<'a>, String)>,
     managed_override_term: Term<'a>,
 ) -> NifResult<Term<'a>> {
+    if items.len() > MAX_BATCH_ITEMS {
+        return Err(rustler::Error::BadArg);
+    }
     let target = TargetSchema::decode(target_term).map_err(|_| rustler::Error::BadArg)?;
     let override_opts = decode_managed_attrs_override(managed_override_term, &DIRTY)
         .map_err(|_| rustler::Error::BadArg)?;
     let default_opts = XmlOptions::default();
     let xml_opts = override_opts
         .as_ref()
-        .or_else(|| target.policy().map(|p| &p.xml_opts))
+        .or_else(|| target.policy().map(ArticulatedPolicy::xml_opts))
         .unwrap_or(&default_opts);
 
     let schema = target.schema();
     let mut parsed = Vec::with_capacity(items.len());
     for (doc_term, state) in items {
-        let doc = read_doc(schema, doc_term, usize::MAX, ShareMode::Untracked)
-            .map_err(|_| rustler::Error::BadArg)?
-            .map(|rd| rd.doc);
+        let doc = match read_doc(schema, doc_term, usize::MAX, ShareMode::Untracked) {
+            Ok(Ok(rd)) => Ok(rd.doc),
+            Ok(Err(err)) => Err(err),
+            Err(_) => Err("document is not valid JSON".to_owned()),
+        };
         parsed.push(XmlBatchItem { doc, state });
     }
 
@@ -97,6 +103,9 @@ pub(super) fn articulated_updates_from_edit_batch<'a>(
     target_term: Term<'a>,
     items: Vec<(Term<'a>, String, Term<'a>, String)>,
 ) -> NifResult<Term<'a>> {
+    if items.len() > MAX_BATCH_ITEMS {
+        return Err(rustler::Error::BadArg);
+    }
     let target = TargetSchema::decode(target_term).map_err(|_| rustler::Error::BadArg)?;
     let schema = target.schema();
     let edit_opts = target.edit_options();
@@ -104,11 +113,13 @@ pub(super) fn articulated_updates_from_edit_batch<'a>(
     let mut reader = Reader::new(usize::MAX);
     let mut parsed = Vec::with_capacity(items.len());
     for (doc_term, state, edit_term, bunch_prefix) in items {
-        let doc = read_doc(schema, doc_term, usize::MAX, ShareMode::Untracked)
-            .map_err(|_| rustler::Error::BadArg)?
-            .map(|rd| rd.doc);
+        let doc = match read_doc(schema, doc_term, usize::MAX, ShareMode::Untracked) {
+            Ok(Ok(rd)) => Ok(rd.doc),
+            Ok(Err(err)) => Err(err),
+            Err(_) => Err("document is not valid JSON".to_owned()),
+        };
         let edit = JsonInput::read(&mut reader, edit_term, usize::MAX)
-            .map_err(|_| rustler::Error::BadArg)?;
+            .map_err(|_| "edit is not valid JSON".to_owned());
         parsed.push(EditBatchItem {
             doc,
             state,
@@ -124,7 +135,7 @@ pub(super) fn articulated_updates_from_edit_batch<'a>(
                 let doc = item.doc?;
                 let id_list =
                     IdList::from_compact_json_str(&item.state).map_err(|err| err.to_string())?;
-                let edit_val = item.edit.into_value()?;
+                let edit_val = item.edit?.into_value()?;
                 Ok(tarnish_articulated::updates_from_edit(
                     &doc,
                     &id_list,
@@ -139,7 +150,8 @@ pub(super) fn articulated_updates_from_edit_batch<'a>(
     let terms: Vec<Term<'a>> = results
         .into_iter()
         .map(|res| match res {
-            Ok(edit_res) => encode_edit_result(env, edit_res),
+            Ok(edit_res) => encode_edit_result(env, edit_res, usize::MAX)
+                .unwrap_or_else(|_| (atoms::error(), "edit encode error").encode(env)),
             Err(err) => (atoms::error(), err).encode(env),
         })
         .collect();
@@ -153,19 +165,36 @@ pub(super) fn articulated_apply_updates_batch<'a>(
     items: Vec<(Term<'a>, String, Term<'a>)>,
     opts_term: Term<'a>,
 ) -> NifResult<Term<'a>> {
+    if items.len() > MAX_BATCH_ITEMS {
+        return Err(rustler::Error::BadArg);
+    }
     let target = TargetSchema::decode(target_term).map_err(|_| rustler::Error::BadArg)?;
     let opts = ApplyOpts::decode(opts_term, &DIRTY).map_err(|_| rustler::Error::BadArg)?;
     let schema = target.schema();
     let apply_opts = target.apply_options(opts.anchor, opts.targets);
+    let share_mode = match opts.encoding {
+        DocEncoding::Term => ShareMode::Track,
+        DocEncoding::RawJson => ShareMode::Untracked,
+    };
 
     let mut reader = Reader::new(usize::MAX);
     let mut parsed = Vec::with_capacity(items.len());
+    // Keep original `(doc, doc_term)` on the caller thread so `share::json` can structurally
+    // reuse unchanged subtrees when encoding map outputs after Rayon finishes.
+    let mut share_bases: Vec<Option<(Node<'static>, Term<'a>)>> = Vec::with_capacity(items.len());
     for (doc_term, state, updates_term) in items {
-        let doc = read_doc(schema, doc_term, usize::MAX, ShareMode::Untracked)
-            .map_err(|_| rustler::Error::BadArg)?
-            .map(|rd| rd.doc);
+        let (doc, base) = match read_doc(schema, doc_term, usize::MAX, share_mode) {
+            Ok(Ok(rd)) => {
+                let base = (opts.encoding == DocEncoding::Term && rd.source == DocSource::Map)
+                    .then(|| (rd.doc.clone(), doc_term));
+                (Ok(rd.doc), base)
+            }
+            Ok(Err(err)) => (Err(err), None),
+            Err(_) => (Err("document is not valid JSON".to_owned()), None),
+        };
         let updates = JsonInput::read(&mut reader, updates_term, usize::MAX)
-            .map_err(|_| rustler::Error::BadArg)?;
+            .map_err(|_| "updates are not valid JSON".to_owned());
+        share_bases.push(base);
         parsed.push(ApplyBatchItem {
             doc,
             state,
@@ -185,7 +214,7 @@ pub(super) fn articulated_apply_updates_batch<'a>(
                     Ok(ids) => ids,
                     Err(err) => return BatchApplyOutcome::Error(err.to_string()),
                 };
-                let updates_val = match item.updates.into_value() {
+                let updates_val = match item.updates.and_then(JsonInput::into_value) {
                     Ok(val) => val,
                     Err(err) => return BatchApplyOutcome::Error(err),
                 };
@@ -226,9 +255,13 @@ pub(super) fn articulated_apply_updates_batch<'a>(
 
     let terms: Vec<Term<'a>> = outcomes
         .into_iter()
-        .map(|outcome| match outcome {
+        .zip(share_bases)
+        .map(|(outcome, base)| match outcome {
             BatchApplyOutcome::Applied(applied) => {
-                let (doc_term, _base) = encode_doc_unlimited(env, &applied.doc, opts.encoding);
+                let before = base
+                    .as_ref()
+                    .map(|(before_doc, before_term)| (before_doc, *before_term, Base::Read));
+                let doc_term = encode_doc_unlimited(env, &applied.doc, before, opts.encoding);
                 encode_applied_payload(env, doc_term, applied.state, applied.rendered, None)
             }
             BatchApplyOutcome::Conflict(reason) => encode_conflict(env, reason),

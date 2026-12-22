@@ -50,18 +50,19 @@ static BATCH_POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
 pub(crate) fn batch_pool() -> &'static rayon::ThreadPool {
     BATCH_POOL.get_or_init(|| {
         let fallback = std::thread::available_parallelism()
-            .map(|n| n.get().clamp(1, 4))
-            .unwrap_or(2);
-        build_batch_pool(fallback)
+            .map(|n| (n.get() / 2).clamp(1, 4))
+            .unwrap_or(1);
+        try_build_batch_pool(fallback)
+            .or_else(|_| try_build_batch_pool(1))
+            .expect("single-thread fallback batch pool starts")
     })
 }
 
-fn build_batch_pool(threads: usize) -> rayon::ThreadPool {
+fn try_build_batch_pool(threads: usize) -> Result<rayon::ThreadPool, rayon::ThreadPoolBuildError> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads.max(1))
         .thread_name(|index| format!("tarnish-batch-{index}"))
         .build()
-        .expect("tarnish batch thread pool starts")
 }
 
 /// What a call may take on: its terms' weight, as [`term::Reader`] weighs them, and its time,
@@ -118,7 +119,13 @@ pub fn load(_env: Env, info: Term, conversions: Option<&'static dyn Conversions>
             Err(_) => return false,
         },
     };
-    let _ = BATCH_POOL.set(build_batch_pool(threads));
+    if BATCH_POOL.get().is_none() {
+        let batch_threads = (threads / 2).max(1);
+        let Ok(pool) = try_build_batch_pool(batch_threads) else {
+            return false;
+        };
+        let _ = BATCH_POOL.set(pool);
+    }
     if let Some(conversions) = conversions {
         convert::serve(conversions, threads);
     }

@@ -57,10 +57,13 @@ pub fn generate_object_id() -> String {
     hex
 }
 
-/// Whether `value` is a valid 24-character hexadecimal ObjectId string.
+/// Whether `value` is a valid 24-character lowercase hexadecimal ObjectId string.
 #[must_use]
 pub fn is_object_id(value: &str) -> bool {
-    value.len() == HEX_LENGTH && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    value.len() == HEX_LENGTH
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[cfg(test)]
@@ -87,6 +90,6 @@ mod tests {
         assert!(!is_object_id("507f1f77bcf86cd79943901"));
         assert!(!is_object_id("507f1f77bcf86cd799439011a"));
         assert!(is_object_id("507f1f77bcf86cd799439011"));
-        assert!(is_object_id("507F1F77BCF86CD799439011"));
+        assert!(!is_object_id("507F1F77BCF86CD799439011"));
     }
 }

@@ -177,21 +177,25 @@ pub fn find_match<'a>(
     let mut text_blocks = Vec::new();
     collect_text_blocks(&scope.node, scope.pos, &mut text_blocks)?;
 
+    let needle_chars = needle.chars().count();
     let mut hits = Vec::new();
     for located in text_blocks {
         let (plain, offsets) = inline_plain_text(&located.node)?;
         let mut search_from = 0usize;
+        let mut char_cursor = 0usize;
         while let Some(rel) = plain[search_from..].find(&needle) {
             let byte_start = search_from + rel;
             let byte_end = byte_start + needle.len();
-            let char_start = plain[..byte_start].chars().count();
-            let char_end = char_start + needle.chars().count();
+            char_cursor += plain[search_from..byte_start].chars().count();
+            let char_start = char_cursor;
+            let char_end = char_start + needle_chars;
             hits.push(TextHit {
                 block: located.node.clone(),
                 pos: located.pos,
                 start: offsets[char_start],
                 end: offsets[char_end],
             });
+            char_cursor = char_end;
             search_from = byte_end;
         }
     }
@@ -241,7 +245,7 @@ fn collect_text_blocks<'a>(
 
 /// Builds the plain-text string for a textblock's inline content along with the ProseMirror
 /// content offset at every Rust `char` boundary (plus one sentinel entry at the end).
-pub fn inline_plain_text(block: &Node<'_>) -> Result<(String, Vec<usize>)> {
+pub(crate) fn inline_plain_text(block: &Node<'_>) -> Result<(String, Vec<usize>)> {
     let size = block.content().size();
     let mut plain = String::with_capacity(size);
     let mut offsets = Vec::with_capacity(size + 1);
@@ -250,8 +254,9 @@ pub fn inline_plain_text(block: &Node<'_>) -> Result<(String, Vec<usize>)> {
     for index in 0..block.child_count() {
         let child = block.child(index)?;
         if child.is_text() {
-            if let Some(text) = child.text().and_then(|t| t.as_str()) {
-                for ch in text.chars() {
+            if let Some(text) = child.text() {
+                let lossy = text.to_string_lossy();
+                for ch in lossy.chars() {
                     offsets.push(pm_pos);
                     plain.push(ch);
                     pm_pos += ch.len_utf16();

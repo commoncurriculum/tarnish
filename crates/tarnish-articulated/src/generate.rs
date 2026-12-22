@@ -13,7 +13,9 @@ pub(crate) enum StepIntent {
     Retype,
 }
 
+/// Output of converting a ProseMirror `Transform` into articulated updates and the new `IdList`.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct GeneratedUpdates {
     pub id_list: IdList,
     pub updates: Vec<Value>,
@@ -186,22 +188,31 @@ pub(crate) fn generate_updates_with_meta(
             Step::Attr { pos, attr, value } => {
                 let expected = doc
                     .node_at(*pos)?
-                    .and_then(|node| node.attrs().get(attr).map(|val| val.to_value()))
-                    .unwrap_or(Value::Null);
-                updates.push(json::json!({
-                    "type": "nodeAttr",
-                    "elementId": id_list.at_id(*pos)?.to_json(),
-                    "expected": expected,
-                    "attr": attr,
-                    "value": value.clone().unwrap_or(Value::Null)
-                }));
+                    .and_then(|node| node.attrs().get(attr).map(|val| val.to_value()));
+                let mut obj = json::Map::new();
+                obj.insert("type".into(), Value::String("nodeAttr".into()));
+                obj.insert("elementId".into(), id_list.at_id(*pos)?.to_json());
+                if let Some(exp) = expected {
+                    obj.insert("expected".into(), exp);
+                }
+                obj.insert("attr".into(), Value::String(attr.as_str().into()));
+                if let Some(val) = value {
+                    obj.insert("value".into(), val.clone());
+                }
+                updates.push(Value::Object(obj));
             }
             Step::DocAttr { attr, value } => {
-                updates.push(json::json!({
-                    "type": "docAttr",
-                    "attr": attr,
-                    "value": value.clone().unwrap_or(Value::Null)
-                }));
+                let expected = doc.attrs().get(attr).map(|val| val.to_value());
+                let mut obj = json::Map::new();
+                obj.insert("type".into(), Value::String("docAttr".into()));
+                if let Some(exp) = expected {
+                    obj.insert("expected".into(), exp);
+                }
+                obj.insert("attr".into(), Value::String(attr.as_str().into()));
+                if let Some(val) = value {
+                    obj.insert("value".into(), val.clone());
+                }
+                updates.push(Value::Object(obj));
             }
             Step::Custom(_) => {
                 return Err(Error::Other("Unsupported custom ProseMirror step".into()));

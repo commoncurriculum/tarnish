@@ -2,10 +2,9 @@
 //! schema policies backed by [`tarnish_html::DynamicHtml`].
 
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
-use rustc_hash::FxHashMap;
 use rustler::{Encoder, Env, NifResult, Resource, ResourceArc, Term};
 use tarnish::{Node, Value, json};
-use tarnish_articulated::{AttrSchemas, XmlOptions};
+use tarnish_articulated::ArticulatedPolicy;
 use tarnish_html::DynamicHtml;
 
 use crate::prosemirror::SchemaResource;
@@ -16,81 +15,9 @@ rustler::atoms! {
     error,
 }
 
-/// Optional schema-level articulated editing & HTML projection policy compiled once from the
-/// schema JSON alongside [`DynamicHtml`].
-#[derive(Debug, Default)]
-pub(crate) struct ArticulatedPolicy {
-    pub(crate) xml_opts: XmlOptions,
-    pub(crate) attr_schemas: AttrSchemas,
-    pub(crate) new_block_id_types: Vec<String>,
-    pub(crate) unique_object_id_attr: Option<String>,
-    pub(crate) children_skip_first: FxHashMap<String, usize>,
-    pub(crate) children_wrapper_prefix: String,
-    pub(crate) children_wrapper_suffix: String,
-}
-
-impl ArticulatedPolicy {
-    fn from_spec(spec: &Value) -> Result<Self, String> {
-        let Some(obj) = spec.as_object() else {
-            return Ok(Self::default());
-        };
-        let xml_opts = XmlOptions::from_json(obj.get("managedBlockAttrs"));
-        let attr_schemas = AttrSchemas::from_json(obj.get("attrSchemas"))
-            .map_err(|err| format!("invalid attrSchemas: {err}"))?;
-        let new_block_id_types = obj
-            .get("newBlockIdTypes")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let unique_object_id_attr = obj
-            .get("uniqueObjectIdAttr")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-
-        let mut children_skip_first = FxHashMap::default();
-        let mut children_wrapper_prefix = String::new();
-        let mut children_wrapper_suffix = String::new();
-
-        if let Some(html_opts) = obj.get("htmlOptions").and_then(Value::as_object) {
-            if let Some(skip_map) = html_opts
-                .get("childrenSkipFirst")
-                .and_then(Value::as_object)
-            {
-                for (name, val) in skip_map {
-                    if let Some(n) = val.as_f64()
-                        && n.is_finite()
-                        && n >= 0.0
-                    {
-                        children_skip_first.insert(name.to_string(), n as usize);
-                    }
-                }
-            }
-            if let Some(wrapper) = html_opts.get("childrenWrapper").and_then(Value::as_object) {
-                if let Some(prefix) = wrapper.get("prefix").and_then(Value::as_str) {
-                    children_wrapper_prefix = prefix.to_owned();
-                }
-                if let Some(suffix) = wrapper.get("suffix").and_then(Value::as_str) {
-                    children_wrapper_suffix = suffix.to_owned();
-                }
-            }
-        }
-
-        Ok(Self {
-            xml_opts,
-            attr_schemas,
-            new_block_id_types,
-            unique_object_id_attr,
-            children_skip_first,
-            children_wrapper_prefix,
-            children_wrapper_suffix,
-        })
-    }
-}
+/// Maximum number of items accepted by a single batch NIF call to prevent unbounded dirty-CPU
+/// hold times or memory spikes.
+pub(crate) const MAX_BATCH_ITEMS: usize = 4_096;
 
 #[derive(Debug)]
 pub(crate) struct HtmlResource {
@@ -147,7 +74,7 @@ fn html_compile<'a>(env: Env<'a>, spec: Term<'a>) -> NifResult<Term<'a>> {
     };
     let policy = match ArticulatedPolicy::from_spec(&val) {
         Ok(policy) => policy,
-        Err(err) => return Ok((error(), err).encode(env)),
+        Err(err) => return Ok((error(), err.to_string()).encode(env)),
     };
     Ok((ok(), ResourceArc::new(HtmlResource { engine, policy })).encode(env))
 }
@@ -217,13 +144,15 @@ fn html_serialize_batch<'a>(
     html: ResourceArc<HtmlResource>,
     docs: Vec<Term<'a>>,
 ) -> NifResult<Term<'a>> {
+    if docs.len() > MAX_BATCH_ITEMS {
+        return Err(rustler::Error::BadArg);
+    }
     let mut reader = Reader::new(usize::MAX);
-    let mut inputs = Vec::with_capacity(docs.len());
+    let mut inputs: Vec<Result<JsonInput, String>> = Vec::with_capacity(docs.len());
     for term in docs {
-        let Ok(input) = JsonInput::read(&mut reader, term, usize::MAX) else {
-            return Err(rustler::Error::BadArg);
-        };
-        inputs.push(input);
+        let parsed = JsonInput::read(&mut reader, term, usize::MAX)
+            .map_err(|_| "document is not valid JSON".to_owned());
+        inputs.push(parsed);
     }
 
     let engine = &html.engine;
@@ -231,7 +160,7 @@ fn html_serialize_batch<'a>(
         inputs
             .into_par_iter()
             .map(|input| {
-                let val = input.into_value()?;
+                let val = input?.into_value()?;
                 let doc = Node::from_json(engine.schema(), &val).map_err(|err| err.to_string())?;
                 engine.to_html(&doc).map_err(|err| err.to_string())
             })

@@ -141,6 +141,7 @@ impl FromStr for ElementId {
 
 /// Bias when looking up a potentially-deleted `ElementId` via `index_of`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Bias {
     /// Return `None` if the element is deleted or unknown.
     None,
@@ -152,9 +153,16 @@ pub enum Bias {
 
 /// Cursor binding direction matching `articulated`'s `"left"` / `"right"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Bind {
     Left,
     Right,
+}
+
+#[derive(Clone, Copy)]
+enum InsertSide {
+    After,
+    Before,
 }
 
 #[derive(Clone, Debug)]
@@ -270,16 +278,30 @@ impl IdList {
                 "bunchIds and signedCounts length mismatch".into(),
             ));
         }
+        if deltas.len() != values.len() {
+            return Err(Error::Range(
+                "startCounterDeltas and startCounterValues length mismatch".into(),
+            ));
+        }
+        if let Some(&first_delta) = deltas.first()
+            && first_delta >= bunch_ids.len()
+        {
+            return Err(Error::Range("startCounterDelta out of bounds".into()));
+        }
 
         // Fast path for single-run IdLists without HashMap allocation.
         if let ([bunch_id], [signed]) = (bunch_ids, signed_counts) {
+            if *signed == i64::MIN {
+                return Err(Error::Range("signedCount out of range".into()));
+            }
+            if deltas.len() > 1 {
+                return Err(Error::Range("startCounterDelta out of bounds".into()));
+            }
             let count = usize::try_from(signed.unsigned_abs())
                 .map_err(|_| Error::Range("run count exceeds usize range".into()))?;
             let is_deleted = *signed < 0;
             let start_counter = if deltas.first() == Some(&0) {
-                *values
-                    .first()
-                    .ok_or_else(|| Error::Range("missing startCounterValue".into()))?
+                values[0]
             } else {
                 0
             };
@@ -304,14 +326,20 @@ impl IdList {
 
         let mut runs = Vec::with_capacity(bunch_ids.len());
         // Cap initial map size to avoid over-allocating when a few bunch IDs repeat across runs.
-        let mut inferred: FxHashMap<&str, u64> =
-            FxHashMap::with_capacity_and_hasher(bunch_ids.len().min(16), Default::default());
+        const MAX_INITIAL_BUNCH_MAP: usize = 16;
+        let mut inferred: FxHashMap<&str, u64> = FxHashMap::with_capacity_and_hasher(
+            bunch_ids.len().min(MAX_INITIAL_BUNCH_MAP),
+            Default::default(),
+        );
         let mut exception_index: usize = 0;
         let mut next_exception: Option<usize> = deltas.first().copied();
         let mut present_pos: usize = 0;
 
         for (index, (&bunch_id, &signed)) in bunch_ids.iter().zip(signed_counts.iter()).enumerate()
         {
+            if signed == i64::MIN {
+                return Err(Error::Range("signedCount out of range".into()));
+            }
             let count = usize::try_from(signed.unsigned_abs())
                 .map_err(|_| Error::Range("run count exceeds usize range".into()))?;
             let is_deleted = signed < 0;
@@ -359,14 +387,20 @@ impl IdList {
             }
         }
 
+        if exception_index != deltas.len() {
+            return Err(Error::Range("startCounterDelta out of bounds".into()));
+        }
+
         Ok(Self {
             runs,
             len: present_pos,
         })
     }
 
+    /// Encode this `IdList` into its compact JSON representation (`CompactSavedIdList`).
     #[must_use]
     pub fn save_compact_json_string(&self) -> String {
+        const MAX_INITIAL_BUNCH_MAP: usize = 16;
         let capacity = self
             .runs
             .len()
@@ -375,8 +409,10 @@ impl IdList {
         let mut out = String::with_capacity(capacity);
         let mut deltas: Vec<usize> = Vec::new();
         let mut values: Vec<u64> = Vec::new();
-        let mut inferred: FxHashMap<&str, u64> =
-            FxHashMap::with_capacity_and_hasher(self.runs.len().min(16), Default::default());
+        let mut inferred: FxHashMap<&str, u64> = FxHashMap::with_capacity_and_hasher(
+            self.runs.len().min(MAX_INITIAL_BUNCH_MAP),
+            Default::default(),
+        );
         let mut prev_exception: usize = 0;
 
         out.push_str("{\"bunchIds\":[");
@@ -420,10 +456,11 @@ impl IdList {
             if index > 0 {
                 out.push(',');
             }
+            let signed_count = i64::try_from(run.count).unwrap_or(i64::MAX);
             let signed_count = if run.is_deleted {
-                -(run.count as i64)
+                -signed_count
             } else {
-                run.count as i64
+                signed_count
             };
             let _ = write!(out, "{signed_count}");
         }
@@ -628,66 +665,35 @@ impl IdList {
 
     /// Insert `count` present ids starting at `new_id` immediately after `relative_id`
     /// (or at the start of the list if `relative_id` is `None`).
+    ///
+    /// Returns an error if any id in `[new_id.counter, new_id.counter + count)` already exists
+    /// (present or tombstoned) in this `IdList`.
     pub fn insert_after(
         &mut self,
         relative_id: Option<&ElementId>,
         new_id: ElementId,
         count: usize,
     ) -> Result<()> {
-        if count == 0 {
-            return Ok(());
-        }
-        new_id
-            .counter
-            .checked_add(count as u64)
-            .ok_or_else(|| Error::Range("insert_after counter overflow".into()))?;
-        self.len
-            .checked_add(count)
-            .ok_or_else(|| Error::Range("IdList length overflow".into()))?;
-
-        let new_run = Run {
-            bunch_id: Arc::from(new_id.bunch_id),
-            start_counter: new_id.counter,
-            count,
-            is_deleted: false,
-            present_end: 0,
-        };
-        let Some(relative) = relative_id else {
-            self.runs.insert(0, new_run);
-            self.rebuild_index();
-            return Ok(());
-        };
-        for index in 0..self.runs.len() {
-            if let Some(offset) = self.runs[index].contains(relative) {
-                let run = &self.runs[index];
-                if offset + 1 == run.count {
-                    self.runs.insert(index + 1, new_run);
-                } else {
-                    let right_count = run.count - (offset + 1);
-                    let right = Run {
-                        bunch_id: Arc::clone(&run.bunch_id),
-                        start_counter: run.start_counter + (offset + 1) as u64,
-                        count: right_count,
-                        is_deleted: run.is_deleted,
-                        present_end: 0,
-                    };
-                    self.runs[index].count = offset + 1;
-                    self.runs.insert(index + 1, right);
-                    self.runs.insert(index + 1, new_run);
-                }
-                self.rebuild_index();
-                return Ok(());
-            }
-        }
-        Err(Error::Range(format!(
-            "insert_after anchor {relative} not found in IdList"
-        )))
+        self.insert_relative(InsertSide::After, relative_id, new_id, count)
     }
 
     /// Insert `count` present ids starting at `new_id` immediately before `relative_id`
     /// (or at the end of the list if `relative_id` is `None`).
+    ///
+    /// Returns an error if any id in `[new_id.counter, new_id.counter + count)` already exists
+    /// (present or tombstoned) in this `IdList`.
     pub fn insert_before(
         &mut self,
+        relative_id: Option<&ElementId>,
+        new_id: ElementId,
+        count: usize,
+    ) -> Result<()> {
+        self.insert_relative(InsertSide::Before, relative_id, new_id, count)
+    }
+
+    fn insert_relative(
+        &mut self,
+        side: InsertSide,
         relative_id: Option<&ElementId>,
         new_id: ElementId,
         count: usize,
@@ -695,13 +701,25 @@ impl IdList {
         if count == 0 {
             return Ok(());
         }
-        new_id
+        let end_counter = new_id
             .counter
             .checked_add(count as u64)
-            .ok_or_else(|| Error::Range("insert_before counter overflow".into()))?;
+            .ok_or_else(|| Error::Range("insert counter overflow".into()))?;
         self.len
             .checked_add(count)
             .ok_or_else(|| Error::Range("IdList length overflow".into()))?;
+
+        // Reject duplicate ElementIds (present or tombstoned) so forged updates cannot corrupt
+        // the IdList or alias an existing node to bypass changed-only AttrSchemas checks.
+        if self.runs.iter().any(|run| {
+            run.bunch_id.as_ref() == new_id.bunch_id
+                && run.start_counter < end_counter
+                && run.end_counter().is_some_and(|end| new_id.counter < end)
+        }) {
+            return Err(Error::Range(format!(
+                "duplicate ElementId {new_id} already exists in IdList"
+            )));
+        }
 
         let new_run = Run {
             bunch_id: Arc::from(new_id.bunch_id),
@@ -711,34 +729,63 @@ impl IdList {
             present_end: 0,
         };
         let Some(relative) = relative_id else {
-            self.runs.push(new_run);
+            match side {
+                InsertSide::After => self.runs.insert(0, new_run),
+                InsertSide::Before => self.runs.push(new_run),
+            }
             self.rebuild_index();
             return Ok(());
         };
         for index in 0..self.runs.len() {
             if let Some(offset) = self.runs[index].contains(relative) {
-                if offset == 0 {
-                    self.runs.insert(index, new_run);
-                } else {
-                    let run = &self.runs[index];
-                    let right_count = run.count - offset;
-                    let right = Run {
-                        bunch_id: Arc::clone(&run.bunch_id),
-                        start_counter: run.start_counter + offset as u64,
-                        count: right_count,
-                        is_deleted: run.is_deleted,
-                        present_end: 0,
-                    };
-                    self.runs[index].count = offset;
-                    self.runs.insert(index + 1, right);
-                    self.runs.insert(index + 1, new_run);
+                match side {
+                    InsertSide::After => {
+                        let run = &self.runs[index];
+                        if offset + 1 == run.count {
+                            self.runs.insert(index + 1, new_run);
+                        } else {
+                            let right_count = run.count - (offset + 1);
+                            let right = Run {
+                                bunch_id: Arc::clone(&run.bunch_id),
+                                start_counter: run.start_counter + (offset + 1) as u64,
+                                count: right_count,
+                                is_deleted: run.is_deleted,
+                                present_end: 0,
+                            };
+                            self.runs[index].count = offset + 1;
+                            self.runs.insert(index + 1, right);
+                            self.runs.insert(index + 1, new_run);
+                        }
+                    }
+                    InsertSide::Before => {
+                        if offset == 0 {
+                            self.runs.insert(index, new_run);
+                        } else {
+                            let run = &self.runs[index];
+                            let right_count = run.count - offset;
+                            let right = Run {
+                                bunch_id: Arc::clone(&run.bunch_id),
+                                start_counter: run.start_counter + offset as u64,
+                                count: right_count,
+                                is_deleted: run.is_deleted,
+                                present_end: 0,
+                            };
+                            self.runs[index].count = offset;
+                            self.runs.insert(index + 1, right);
+                            self.runs.insert(index + 1, new_run);
+                        }
+                    }
                 }
                 self.rebuild_index();
                 return Ok(());
             }
         }
+        let op = match side {
+            InsertSide::After => "insert_after",
+            InsertSide::Before => "insert_before",
+        };
         Err(Error::Range(format!(
-            "insert_before anchor {relative} not found in IdList"
+            "{op} anchor {relative} not found in IdList"
         )))
     }
 

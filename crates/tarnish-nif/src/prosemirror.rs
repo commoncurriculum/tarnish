@@ -289,7 +289,7 @@ fn write_steps<'a>(env: Env<'a>, limits: &Limits, steps: &Value) -> Answer<'a> {
 
 /// Spends a byte of `left` for each byte of the value's text, and a map's or list's item's
 /// worth for each value.
-fn within_size(value: &Value, left: &mut usize) -> Result<(), Unanswered> {
+pub(crate) fn within_size(value: &Value, left: &mut usize) -> Result<(), Unanswered> {
     *left = left.checked_sub(8).ok_or(Unanswered::Dirty)?;
     match value {
         Value::String(text) => *left = left.checked_sub(text.len()).ok_or(Unanswered::Dirty)?,

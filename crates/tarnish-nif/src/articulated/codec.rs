@@ -1,20 +1,18 @@
 //! Codec, schema/policy resolution, budget checks, and Erlang term encoding for articulated NIFs.
 
-use std::collections::HashMap;
-
 use rustc_hash::FxHashMap;
 use rustler::{Encoder, Env, Resource, ResourceArc, Term};
-use tarnish::{Node, Schema, json};
+use tarnish::{Change, Node, Schema, Value};
 use tarnish_articulated::{
-    AnchorPolicy, ApplyOptions, ApplyResult, EditOptions, EditResult, IdList, TargetsPolicy,
-    XmlOptions,
+    AnchorPolicy, ApplyOptions, ApplyResult, ArticulatedPolicy, EditOptions, EditResult, IdList,
+    TargetsPolicy, XmlOptions,
 };
 use tarnish_html::DynamicHtml;
 
-use crate::html::{ArticulatedPolicy, HtmlResource};
-use crate::prosemirror::{Limits, SchemaResource, Unanswered, within};
+use crate::html::HtmlResource;
+use crate::prosemirror::{Limits, SchemaResource, Unanswered, within, within_size};
 use crate::share::{self, Base};
-use crate::term::{Unread, Writer};
+use crate::term::{Reader, Unread, Writer};
 use crate::view;
 
 pub(crate) mod atoms {
@@ -31,7 +29,6 @@ pub(crate) mod atoms {
         raw_json,
         return_handle,
         skip_first,
-        managed_attrs,
     }
 }
 
@@ -91,9 +88,9 @@ impl TargetSchema {
     pub(crate) fn edit_options(&self) -> EditOptions<'_> {
         match self.policy() {
             Some(policy) => EditOptions::new()
-                .with_xml_opts(&policy.xml_opts)
-                .with_attr_schemas(&policy.attr_schemas)
-                .with_new_block_id_types(&policy.new_block_id_types),
+                .with_xml_opts(policy.xml_opts())
+                .with_attr_schemas(policy.attr_schemas())
+                .with_new_block_id_types(policy.new_block_id_types()),
             None => EditOptions::new(),
         }
     }
@@ -108,10 +105,10 @@ impl TargetSchema {
             .with_targets(targets);
         if let Some(policy) = self.policy() {
             opts = opts
-                .with_xml_opts(&policy.xml_opts)
-                .with_attr_schemas(&policy.attr_schemas);
-            if let Some(ref id_attr) = policy.unique_object_id_attr {
-                opts = opts.with_unique_object_id_attr(id_attr.as_str());
+                .with_xml_opts(policy.xml_opts())
+                .with_attr_schemas(policy.attr_schemas());
+            if let Some(id_attr) = policy.unique_object_id_attr() {
+                opts = opts.with_unique_object_id_attr(id_attr);
             }
         }
         opts
@@ -121,6 +118,12 @@ impl TargetSchema {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DocEncoding {
     Term,
+    RawJson,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DocSource {
+    Map,
     RawJson,
 }
 
@@ -145,7 +148,7 @@ pub(crate) enum ShareMode {
 
 pub(crate) struct ReadDoc {
     pub(crate) doc: Node<'static>,
-    pub(crate) from_map: bool,
+    pub(crate) source: DocSource,
 }
 
 pub(crate) struct ApplyOpts {
@@ -209,21 +212,7 @@ impl ApplyOpts {
             Err(_) => HandleReturn::Omit,
         };
         let skip_first_override = match term.map_get(atoms::skip_first()) {
-            Ok(val) => {
-                // Guard map size before decoding on a normal scheduler.
-                let size = val.map_size().map_err(|_| Unanswered::BadArg)?;
-                within(size.saturating_mul(8), limits.read)?;
-                if size == 0 {
-                    None
-                } else {
-                    let raw: HashMap<String, usize> =
-                        val.decode().map_err(|_| Unanswered::BadArg)?;
-                    let mut map =
-                        FxHashMap::with_capacity_and_hasher(raw.len(), Default::default());
-                    map.extend(raw);
-                    Some(map)
-                }
-            }
+            Ok(val) => decode_skip_first(val, limits)?,
             Err(_) => None,
         };
 
@@ -238,21 +227,80 @@ impl ApplyOpts {
     }
 }
 
+fn decode_skip_first(
+    term: Term<'_>,
+    limits: &Limits,
+) -> Result<Option<FxHashMap<String, usize>>, Unanswered> {
+    if !term.is_map() {
+        return Err(Unanswered::BadArg);
+    }
+    let mut reader = Reader::new(limits.read);
+    let val = reader.read(term)?;
+    let Some(obj) = val.as_object() else {
+        return Err(Unanswered::BadArg);
+    };
+    if obj.is_empty() {
+        return Ok(None);
+    }
+    let mut map = FxHashMap::with_capacity_and_hasher(obj.len(), Default::default());
+    for (key, count_val) in obj {
+        let Some(n) = count_val.as_f64() else {
+            return Err(Unanswered::BadArg);
+        };
+        if !n.is_finite() || n < 0.0 || n.fract() != 0.0 || n >= (usize::MAX as f64) {
+            return Err(Unanswered::BadArg);
+        }
+        map.insert(key.to_string(), n as usize);
+    }
+    Ok(Some(map))
+}
+
+/// Estimates document weight in bytes, factoring both ProseMirror positions and the compact
+/// chunk byte length (which captures large JSON attributes on zero-text leaf nodes).
+pub(crate) fn doc_weight(doc: &Node<'_>) -> usize {
+    doc.content().size().max(doc.chunk().bytes().len())
+}
+
 pub(crate) fn check_doc_budget(
     doc: &Node<'_>,
     id_list: &IdList,
     limits: &Limits,
 ) -> Result<(), Unanswered> {
-    let work = doc
-        .content()
-        .size()
+    let work = doc_weight(doc)
         .saturating_add(id_list.run_count().saturating_mul(TOMBSTONE_WEIGHT_PER_RUN));
     within(work, limits.read)
 }
 
+pub(crate) fn check_apply_budget(
+    doc: &Node<'_>,
+    id_list: &IdList,
+    updates_len: usize,
+    limits: &Limits,
+) -> Result<(), Unanswered> {
+    let step_work = updates_len.saturating_mul(doc.child_count().max(1));
+    within(step_work, limits.apply)?;
+    let id_work = updates_len.saturating_mul(
+        id_list
+            .run_count()
+            .saturating_mul(TOMBSTONE_WEIGHT_PER_RUN)
+            .max(1),
+    );
+    within(id_work, limits.read)
+}
+
 pub(crate) fn check_html_budget(doc: &Node<'_>, limits: &Limits) -> Result<(), Unanswered> {
     if limits.read < usize::MAX {
-        within(doc.content().size(), crate::LIGHT.weight)?;
+        within(doc_weight(doc), crate::LIGHT.weight)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_handle_schema(
+    target: &TargetSchema,
+    handle: &ArticulatedDocResource,
+) -> Result<(), String> {
+    if handle.doc.schema() != target.schema() {
+        return Err("document handle belongs to a different schema".to_owned());
     }
     Ok(())
 }
@@ -264,13 +312,44 @@ pub(crate) fn decode_managed_attrs_override(
     if atoms::none() == term {
         return Ok(None);
     }
-    let size = term.map_size().map_err(|_| Unanswered::BadArg)?;
-    if size == 0 {
+    if !term.is_map() {
+        return Err(Unanswered::BadArg);
+    }
+    let mut reader = Reader::new(limits.read);
+    let val = reader.read(term)?;
+    let Some(obj) = val.as_object() else {
+        return Err(Unanswered::BadArg);
+    };
+    if obj.is_empty() {
         return Ok(None);
     }
-    within(size.saturating_mul(16), limits.read)?;
-    let map: HashMap<String, Vec<String>> = term.decode().map_err(|_| Unanswered::BadArg)?;
+    let mut map = std::collections::HashMap::with_capacity(obj.len());
+    for (node_name, list_val) in obj {
+        let Some(arr) = list_val.as_array() else {
+            return Err(Unanswered::BadArg);
+        };
+        let mut attrs = Vec::with_capacity(arr.len());
+        for item in arr {
+            let Some(attr) = item.as_str() else {
+                return Err(Unanswered::BadArg);
+            };
+            attrs.push(attr.to_owned());
+        }
+        map.insert(node_name.to_string(), attrs);
+    }
     Ok(Some(XmlOptions::from(map)))
+}
+
+fn validate_doc_root(schema: &Schema, doc: Node<'static>) -> Result<Node<'static>, String> {
+    if doc.node_type() != schema.top_node_type() {
+        return Err(format!(
+            "document root must be <{}>, got <{}>",
+            schema.top_node_type().name(),
+            doc.node_type().name()
+        ));
+    }
+    doc.check().map_err(|err| err.to_string())?;
+    Ok(doc)
 }
 
 pub(crate) fn read_doc(
@@ -284,11 +363,12 @@ pub(crate) fn read_doc(
             return Err(Unread::Heavy);
         }
         let parsed = Node::from_json_text(schema, raw)
+            .map_err(|err| err.to_string())
+            .and_then(|doc| validate_doc_root(schema, doc))
             .map(|doc| ReadDoc {
                 doc,
-                from_map: false,
-            })
-            .map_err(|err| err.to_string());
+                source: DocSource::RawJson,
+            });
         return Ok(parsed);
     }
     let read_result = match share_mode {
@@ -298,11 +378,12 @@ pub(crate) fn read_doc(
         }
     }?;
     Ok(read_result
+        .map_err(|err| err.to_string())
+        .and_then(|doc| validate_doc_root(schema, doc))
         .map(|doc| ReadDoc {
             doc,
-            from_map: true,
-        })
-        .map_err(|err| err.to_string()))
+            source: DocSource::Map,
+        }))
 }
 
 pub(crate) fn encode_doc_limited<'a>(
@@ -311,16 +392,15 @@ pub(crate) fn encode_doc_limited<'a>(
     before: Option<(&Node<'static>, Term<'a>, Base)>,
     encoding: DocEncoding,
     write_limit: usize,
-) -> Result<(Term<'a>, Option<Base>), Unanswered> {
+) -> Result<Term<'a>, Unanswered> {
     match encoding {
         DocEncoding::RawJson => {
-            within(doc.content().size(), write_limit)?;
-            let encoded = json::to_string(&doc.to_json());
-            Ok((encoded.encode(env), None))
+            within(doc_weight(doc), write_limit)?;
+            Ok(doc.to_json_string().encode(env))
         }
         DocEncoding::Term => {
             if let Some((before_doc, before_term, base)) = before {
-                let change = tarnish::Change::whole(doc.clone());
+                let change = Change::whole(doc.clone());
                 match share::json(
                     env,
                     &change,
@@ -329,13 +409,13 @@ pub(crate) fn encode_doc_limited<'a>(
                     base,
                     write_limit,
                 ) {
-                    Ok(term) => Ok((term, Some(Base::Written))),
+                    Ok(term) => Ok(term),
                     Err(share::TooBig) => Err(Unanswered::Dirty),
                 }
             } else {
-                within(doc.content().size(), write_limit)?;
+                within(doc_weight(doc), write_limit)?;
                 let mut writer = Writer::new(env);
-                Ok((writer.fields(doc.view()), Some(Base::Written)))
+                Ok(writer.fields(doc.view()))
             }
         }
     }
@@ -344,38 +424,64 @@ pub(crate) fn encode_doc_limited<'a>(
 pub(crate) fn encode_doc_unlimited<'a>(
     env: Env<'a>,
     doc: &Node<'static>,
+    before: Option<(&Node<'static>, Term<'a>, Base)>,
     encoding: DocEncoding,
-) -> (Term<'a>, Option<Base>) {
+) -> Term<'a> {
     match encoding {
-        DocEncoding::RawJson => (json::to_string(&doc.to_json()).encode(env), None),
+        DocEncoding::RawJson => doc.to_json_string().encode(env),
         DocEncoding::Term => {
+            if let Some((before_doc, before_term, base)) = before {
+                let change = Change::whole(doc.clone());
+                if let Ok(term) = share::json(
+                    env,
+                    &change,
+                    Some(before_doc.view()),
+                    before_term,
+                    base,
+                    usize::MAX,
+                ) {
+                    return term;
+                }
+            }
             let mut writer = Writer::new(env);
-            (writer.fields(doc.view()), Some(Base::Written))
+            writer.fields(doc.view())
         }
     }
 }
 
-pub(crate) fn encode_edit_result<'a>(env: Env<'a>, result: EditResult) -> Term<'a> {
+pub(crate) fn encode_edit_result<'a>(
+    env: Env<'a>,
+    result: EditResult,
+    write_limit: usize,
+) -> Result<Term<'a>, Unanswered> {
     match result {
         EditResult::Ok { updates, new_ids } => {
+            let updates_val = Value::Array(updates);
+            if write_limit < usize::MAX {
+                let mut left = write_limit;
+                within_size(&updates_val, &mut left)?;
+                let ids_bytes: usize = new_ids
+                    .iter()
+                    .map(|id| id.len().saturating_add(8))
+                    .fold(0usize, usize::saturating_add);
+                within(ids_bytes, left)?;
+            }
             let mut writer = Writer::new(env);
-            let updates_term = writer.write(&tarnish::Value::Array(updates));
-            let map = Term::map_from_pairs(
-                env,
-                &[
-                    ("updates".encode(env), updates_term),
-                    ("newIds".encode(env), new_ids.encode(env)),
-                ],
-            )
-            .expect("edit ok map");
-            (atoms::ok(), map).encode(env)
+            let updates_term = writer.write(&updates_val);
+            let base = writer.begin_map();
+            writer.entry("updates", updates_term);
+            writer.entry("newIds", new_ids.encode(env));
+            let map = writer.map(base);
+            Ok((atoms::ok(), map).encode(env))
         }
         EditResult::Refused { reason } => {
-            let map = Term::map_from_pairs(env, &[("refused".encode(env), reason.encode(env))])
-                .expect("edit refused map");
-            (atoms::ok(), map).encode(env)
+            let mut writer = Writer::new(env);
+            let base = writer.begin_map();
+            writer.entry("refused", reason.encode(env));
+            let map = writer.map(base);
+            Ok((atoms::ok(), map).encode(env))
         }
-        _ => (atoms::error(), "unexpected edit result").encode(env),
+        _ => Ok((atoms::error(), "unexpected edit result").encode(env)),
     }
 }
 
@@ -409,26 +515,14 @@ pub(crate) fn render_html_for_mode(
             let policy = target.policy();
             let empty = FxHashMap::default();
             let skip = skip_override
-                .or_else(|| policy.map(|p| &p.children_skip_first))
+                .or_else(|| policy.map(ArticulatedPolicy::children_skip_first))
                 .unwrap_or(&empty);
-            let prefix = policy.map_or("", |p| p.children_wrapper_prefix.as_str());
-            let suffix = policy.map_or("", |p| p.children_wrapper_suffix.as_str());
+            let prefix = policy.map_or("", ArticulatedPolicy::children_wrapper_prefix);
+            let suffix = policy.map_or("", ArticulatedPolicy::children_wrapper_suffix);
             let list = engine
                 .to_html_children(doc, skip, prefix, suffix)
                 .map_err(|err| err.to_string())?;
-            // Represent leaf children (empty string when no wrapper, or empty leaf) as `nil` to
-            // match `doc_children_to_html` conventions.
-            let mapped = list
-                .into_iter()
-                .enumerate()
-                .map(|(index, html)| {
-                    let is_leaf = doc
-                        .child(index)
-                        .is_ok_and(|child| child.node_type().is_leaf());
-                    if is_leaf { None } else { Some(html) }
-                })
-                .collect();
-            Ok(RenderedHtml::Children(mapped))
+            Ok(RenderedHtml::Children(list))
         }
     }
 }
@@ -440,25 +534,22 @@ pub(crate) fn encode_applied_payload<'a>(
     rendered: RenderedHtml,
     handle: Option<ResourceArc<ArticulatedDocResource>>,
 ) -> Term<'a> {
-    let pm = Term::map_from_pairs(
-        env,
-        &[
-            ("json".encode(env), doc_term),
-            ("articulatedState".encode(env), state.encode(env)),
-        ],
-    )
-    .expect("proseMirror map");
+    let mut writer = Writer::new(env);
+    let pm_base = writer.begin_map();
+    writer.entry("json", doc_term);
+    writer.entry("articulatedState", state.encode(env));
+    let pm = writer.map(pm_base);
 
-    let mut pairs: Vec<(Term<'a>, Term<'a>)> = Vec::with_capacity(2);
-    pairs.push(("proseMirror".encode(env), pm));
+    let payload_base = writer.begin_map();
+    writer.entry("proseMirror", pm);
     match rendered {
         RenderedHtml::None => {}
-        RenderedHtml::Full(html_str) => pairs.push(("html".encode(env), html_str.encode(env))),
+        RenderedHtml::Full(html_str) => writer.entry("html", html_str.encode(env)),
         RenderedHtml::Children(children_list) => {
-            pairs.push(("childrenHtml".encode(env), children_list.encode(env)));
+            writer.entry("childrenHtml", children_list.encode(env));
         }
     }
-    let payload = Term::map_from_pairs(env, &pairs).expect("applied payload map");
+    let payload = writer.map(payload_base);
 
     match handle {
         Some(arc) => (atoms::ok(), payload, arc).encode(env),
@@ -467,8 +558,10 @@ pub(crate) fn encode_applied_payload<'a>(
 }
 
 pub(crate) fn encode_conflict<'a>(env: Env<'a>, reason: String) -> Term<'a> {
-    let map = Term::map_from_pairs(env, &[("conflict".encode(env), reason.encode(env))])
-        .expect("conflict map");
+    let mut writer = Writer::new(env);
+    let base = writer.begin_map();
+    writer.entry("conflict", reason.encode(env));
+    let map = writer.map(base);
     (atoms::ok(), map).encode(env)
 }
 
@@ -478,10 +571,13 @@ pub(crate) fn apply_result_to_term<'a>(
     before: Option<(&Node<'static>, Term<'a>, Base)>,
     result: ApplyResult<'static>,
     opts: &ApplyOpts,
-    write_limit: usize,
+    limits: &Limits,
 ) -> Result<Term<'a>, Unanswered> {
     match result {
         ApplyResult::Ok { doc, id_list } => {
+            if opts.html_mode != HtmlMode::None {
+                check_html_budget(&doc, limits)?;
+            }
             let rendered = match render_html_for_mode(
                 target,
                 &doc,
@@ -492,8 +588,8 @@ pub(crate) fn apply_result_to_term<'a>(
                 Err(err) => return Ok((atoms::error(), err).encode(env)),
             };
             let state = id_list.save_compact_json_string();
-            let (doc_term, _written_base) =
-                encode_doc_limited(env, &doc, before, opts.encoding, write_limit)?;
+            within(state.len(), limits.write)?;
+            let doc_term = encode_doc_limited(env, &doc, before, opts.encoding, limits.write)?;
             let handle = match opts.return_handle {
                 HandleReturn::Include => {
                     Some(ResourceArc::new(ArticulatedDocResource { doc, id_list }))

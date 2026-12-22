@@ -7,11 +7,12 @@ use tarnish::{AttributeDefault, Error, Mark, Node, Result, Slice, Value, json};
 
 use crate::attr_schema::{AttrSchemas, TypeKind};
 use crate::id_list::{self, Bias, Bind, ElementId, IdList};
-use crate::object_id::is_object_id;
+use crate::object_id;
 use crate::xml::XmlOptions;
 
 /// Whether insertion anchors must still exist (not tombstoned) during atomic replay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum AnchorPolicy {
     #[default]
     Required,
@@ -21,6 +22,7 @@ pub enum AnchorPolicy {
 /// Whether updates must carry optimistic-concurrency targets (`expected` / `targetIds`),
 /// matching `articulated-ops`'s `hasUpdateTargets`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum TargetsPolicy {
     #[default]
     Required,
@@ -34,51 +36,59 @@ pub(crate) enum Direction {
     Backwards,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReplaceKind {
+    Normal,
+    Retype,
+}
+
 /// Policy passed to [`apply_updates_atomic`].
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
 pub struct ApplyOptions<'a> {
-    pub anchor: AnchorPolicy,
-    pub targets: TargetsPolicy,
-    pub xml_opts: Option<&'a XmlOptions>,
-    pub attr_schemas: Option<&'a AttrSchemas>,
-    /// When set (e.g. `Some("id")`), newly created nodes that declare this attribute in
-    /// `managed_block_attrs` must supply a valid 24-hex ObjectId that did not already exist in
-    /// the document or earlier in the same batch; all other managed attributes must equal their
-    /// schema defaults.
-    pub unique_object_id_attr: Option<&'a str>,
+    anchor: AnchorPolicy,
+    targets: TargetsPolicy,
+    xml_opts: Option<&'a XmlOptions>,
+    attr_schemas: Option<&'a AttrSchemas>,
+    unique_object_id_attr: Option<&'a str>,
 }
 
 impl<'a> ApplyOptions<'a> {
+    /// Construct default [`ApplyOptions`] (`AnchorPolicy::Required`, `TargetsPolicy::Required`).
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Configure whether insertion anchors must still exist.
     #[must_use]
     pub fn with_anchor(mut self, anchor: AnchorPolicy) -> Self {
         self.anchor = anchor;
         self
     }
 
+    /// Configure whether updates must carry optimistic-concurrency target checks.
     #[must_use]
     pub fn with_targets(mut self, targets: TargetsPolicy) -> Self {
         self.targets = targets;
         self
     }
 
+    /// Configure managed block attributes that updates cannot mutate.
     #[must_use]
     pub fn with_xml_opts(mut self, xml_opts: &'a XmlOptions) -> Self {
         self.xml_opts = Some(xml_opts);
         self
     }
 
+    /// Configure compiled JSON Schema attribute validators checked on changed nodes and marks.
     #[must_use]
     pub fn with_attr_schemas(mut self, attr_schemas: &'a AttrSchemas) -> Self {
         self.attr_schemas = Some(attr_schemas);
         self
     }
 
+    /// Enforce unique lowercase 24-hex ObjectIds on `attr` for newly created managed blocks.
     #[must_use]
     pub fn with_unique_object_id_attr(mut self, attr: &'a str) -> Self {
         self.unique_object_id_attr = Some(attr);
@@ -87,7 +97,7 @@ impl<'a> ApplyOptions<'a> {
 }
 
 /// Result of replaying a batch of updates atomically.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum ApplyResult<'a> {
     Ok { doc: Node<'a>, id_list: IdList },
@@ -348,19 +358,20 @@ fn check_managed_attrs(
     doc: &Node<'_>,
     span: std::ops::Range<usize>,
     slice: &Slice<'_>,
-    retype: bool,
+    kind: ReplaceKind,
     opts: &ApplyOptions<'_>,
     seen_ids: &mut FxHashSet<String>,
 ) -> Result<()> {
     let Some(xml_opts) = opts.xml_opts else {
         return Ok(());
     };
-    let original = if retype {
+    let is_retype = kind == ReplaceKind::Retype;
+    let original = if is_retype {
         doc.node_at(span.start)?
     } else {
         None
     };
-    if retype {
+    if is_retype {
         let valid_retype = original.as_ref().is_some_and(|orig| {
             span.start + orig.node_size() == span.end
                 && slice.content().child_count() == 1
@@ -401,7 +412,8 @@ fn check_managed_attrs(
                         "Invalid initial managed attribute {name}"
                     )));
                 };
-                if !is_object_id(id_str.as_str()) || !seen_ids.insert(id_str.to_string()) {
+                if !object_id::is_object_id(id_str.as_str()) || !seen_ids.insert(id_str.to_string())
+                {
                     return Err(Error::Other(format!(
                         "Invalid initial managed attribute {name}"
                     )));
@@ -450,7 +462,7 @@ fn changed_attr_error(
             &after_doc.attrs(),
         )
     {
-        return Ok(Some(err));
+        return Ok(Some(err.to_string()));
     }
 
     let mut error: Option<String> = None;
@@ -479,7 +491,7 @@ fn changed_attr_error(
                 && let Err(reason) =
                     schemas.validate_attrs(TypeKind::Node, node.node_type().name(), &node.attrs())
             {
-                error = Some(reason);
+                error = Some(reason.to_string());
                 return Ok(false);
             }
 
@@ -500,7 +512,7 @@ fn changed_attr_error(
                         .as_ref()
                         .is_some_and(|old| old.marks().iter().any(|existing| existing == mark));
                     if !had_mark {
-                        error = Some(failure);
+                        error = Some(failure.to_string());
                         return Ok(false);
                     }
                 }
@@ -648,13 +660,17 @@ fn apply_one<'a>(
             } else {
                 Direction::Forwards
             };
-            let retype = obj.get("intent").and_then(Value::as_str) == Some("retype");
+            let replace_kind = if obj.get("intent").and_then(Value::as_str) == Some("retype") {
+                ReplaceKind::Retype
+            } else {
+                ReplaceKind::Normal
+            };
             let (from, to) = find_replace_range(range, direction, ids, tr.doc(), opts)?;
             let slice = match obj.get("slice") {
                 Some(val) if !val.is_null() => Slice::from_json(&schema, val)?,
                 _ => Slice::empty(),
             };
-            check_managed_attrs(tr.doc(), from..to, &slice, retype, opts, seen_ids)?;
+            check_managed_attrs(tr.doc(), from..to, &slice, replace_kind, opts, seen_ids)?;
             let slice_size = slice.size();
             let structure = obj
                 .get("structure")
@@ -680,7 +696,11 @@ fn apply_one<'a>(
                 .get("rightRange")
                 .and_then(Value::as_object)
                 .ok_or_else(|| Error::Type("replaceAround missing rightRange".into()))?;
-            let retype = obj.get("intent").and_then(Value::as_str) == Some("retype");
+            let replace_kind = if obj.get("intent").and_then(Value::as_str) == Some("retype") {
+                ReplaceKind::Retype
+            } else {
+                ReplaceKind::Normal
+            };
             let (gap_to, to) =
                 find_replace_range(right_range, Direction::Backwards, ids, tr.doc(), opts)?;
             let (from, gap_from) =
@@ -689,7 +709,7 @@ fn apply_one<'a>(
                 Some(val) if !val.is_null() => Slice::from_json(&schema, val)?,
                 _ => Slice::empty(),
             };
-            check_managed_attrs(tr.doc(), from..to, &slice, retype, opts, seen_ids)?;
+            check_managed_attrs(tr.doc(), from..to, &slice, replace_kind, opts, seen_ids)?;
             let slice_size = slice.size();
             let insert_val = obj
                 .get("insert")
@@ -792,21 +812,31 @@ fn apply_one<'a>(
                     "Cannot change managed attribute {attr}"
                 )));
             }
+            let current = node.attrs().get(attr).map(|val| val.to_value());
             match obj.get("expected") {
                 Some(expected) => {
-                    let current = node
-                        .attrs()
-                        .get(attr)
-                        .map(|val| val.to_value())
-                        .unwrap_or(Value::Null);
-                    if &current != expected {
+                    if current.as_ref() != Some(expected) {
                         return Err(Error::Other(format!("attribute changed: {attr}")));
                     }
                 }
                 None if opts.targets == TargetsPolicy::Required => {
-                    return Err(Error::Other(
-                        "nodeAttr update requires expected original value".into(),
-                    ));
+                    // JSON strips `"expected": undefined` for `AttributeDefault::Undefined` attrs
+                    // (e.g. `flatListItem*` `indent`). Accept absent `expected` only when the
+                    // schema default is `Undefined` AND the attribute is still unset on `node`.
+                    let allows_undefined = node
+                        .node_type()
+                        .spec()
+                        .attrs
+                        .iter()
+                        .find(|(k, _)| k == attr)
+                        .is_some_and(|(_, spec)| {
+                            matches!(spec.default, AttributeDefault::Undefined)
+                        });
+                    if !(allows_undefined && current.is_none()) {
+                        return Err(Error::Other(
+                            "nodeAttr update requires expected original value".into(),
+                        ));
+                    }
                 }
                 None => {}
             }

@@ -5,17 +5,17 @@ mod batch;
 mod codec;
 
 use rustler::{Encoder, Env, NifResult, ResourceArc, Term};
-use tarnish_articulated::{ApplyResult, IdList, XmlOptions};
+use tarnish_articulated::{ApplyResult, ArticulatedPolicy, IdList, XmlOptions};
 
 use crate::html::JsonInput;
 use crate::prosemirror::{Answer, Limits, Unanswered, dirty, normal, within};
 use crate::share::Base;
 use crate::term::Reader;
 use codec::{
-    ApplyOpts, ArticulatedDocResource, DocEncoding, HtmlMode, RenderedHtml, ShareMode,
-    TargetSchema, apply_result_to_term, atoms, check_doc_budget, check_html_budget,
-    decode_managed_attrs_override, encode_doc_limited, encode_edit_result, read_doc,
-    render_html_for_mode,
+    ApplyOpts, ArticulatedDocResource, DocEncoding, DocSource, HtmlMode, RenderedHtml, ShareMode,
+    TargetSchema, apply_result_to_term, atoms, check_apply_budget, check_doc_budget,
+    check_html_budget, decode_managed_attrs_override, encode_doc_limited, encode_edit_result,
+    read_doc, render_html_for_mode, verify_handle_schema,
 };
 
 // ---------------------------------------------------------------------------
@@ -109,6 +109,9 @@ fn do_doc_to_html<'a>(
     limits: &Limits,
 ) -> Answer<'a> {
     let target = TargetSchema::decode(target_term)?;
+    if let Err(err) = verify_handle_schema(&target, handle) {
+        return Ok((atoms::error(), err).encode(env));
+    }
     check_html_budget(&handle.doc, limits)?;
     let opts = ApplyOpts::decode(opts_term, limits)?;
     let mode = match opts.html_mode {
@@ -158,8 +161,9 @@ fn do_doc_dump<'a>(
     } else {
         DocEncoding::Term
     };
-    let (doc_term, _base) = encode_doc_limited(env, &handle.doc, None, encoding, limits.write)?;
+    let doc_term = encode_doc_limited(env, &handle.doc, None, encoding, limits.write)?;
     let state = handle.id_list.save_compact_json_string();
+    within(state.len(), limits.write)?;
     Ok((doc_term, state).encode(env))
 }
 
@@ -220,10 +224,13 @@ fn do_to_xml<'a>(
     let default_opts = XmlOptions::default();
     let xml_opts = override_opts
         .as_ref()
-        .or_else(|| target.policy().map(|p| &p.xml_opts))
+        .or_else(|| target.policy().map(ArticulatedPolicy::xml_opts))
         .unwrap_or(&default_opts);
 
     if let Ok(handle) = doc_or_handle.decode::<ResourceArc<ArticulatedDocResource>>() {
+        if let Err(err) = verify_handle_schema(&target, &handle) {
+            return Ok((atoms::error(), err).encode(env));
+        }
         check_doc_budget(&handle.doc, &handle.id_list, limits)?;
         return Ok(
             match tarnish_articulated::to_xml(&handle.doc, &handle.id_list, xml_opts) {
@@ -322,6 +329,9 @@ fn do_updates_from_edit<'a>(
     let edit_input = JsonInput::read(&mut reader, edit_term, limits.read)?;
 
     if let Ok(handle) = doc_or_handle.decode::<ResourceArc<ArticulatedDocResource>>() {
+        if let Err(err) = verify_handle_schema(&target, &handle) {
+            return Ok((atoms::error(), err).encode(env));
+        }
         check_doc_budget(&handle.doc, &handle.id_list, limits)?;
         let edit_val = match edit_input.into_value() {
             Ok(val) => val,
@@ -334,7 +344,7 @@ fn do_updates_from_edit<'a>(
             bunch_prefix,
             &edit_opts,
         );
-        return Ok(encode_edit_result(env, result));
+        return encode_edit_result(env, result, limits.write);
     }
 
     let state = state_term
@@ -366,7 +376,7 @@ fn do_updates_from_edit<'a>(
         bunch_prefix,
         &edit_opts,
     );
-    Ok(encode_edit_result(env, result))
+    encode_edit_result(env, result, limits.write)
 }
 
 // ---------------------------------------------------------------------------
@@ -434,6 +444,9 @@ fn do_apply_updates<'a>(
     let updates_input = JsonInput::read(&mut reader, updates_term, limits.read)?;
 
     if let Ok(handle) = doc_or_handle.decode::<ResourceArc<ArticulatedDocResource>>() {
+        if let Err(err) = verify_handle_schema(&target, &handle) {
+            return Ok((atoms::error(), err).encode(env));
+        }
         check_doc_budget(&handle.doc, &handle.id_list, limits)?;
         if opts.html_mode != HtmlMode::None {
             check_html_budget(&handle.doc, limits)?;
@@ -445,6 +458,7 @@ fn do_apply_updates<'a>(
         let Some(updates) = updates_val.as_array() else {
             return Ok((atoms::error(), "updates must be an array").encode(env));
         };
+        check_apply_budget(&handle.doc, &handle.id_list, updates.len(), limits)?;
         let result = tarnish_articulated::apply_updates_atomic(
             updates,
             &handle.doc,
@@ -464,7 +478,7 @@ fn do_apply_updates<'a>(
                 _ => (atoms::error(), "unexpected apply result").encode(env),
             });
         }
-        return apply_result_to_term(env, &target, None, result, &opts, limits.write);
+        return apply_result_to_term(env, &target, None, result, &opts, limits);
     }
 
     let state = state_term
@@ -495,10 +509,9 @@ fn do_apply_updates<'a>(
     let Some(updates) = updates_val.as_array() else {
         return Ok((atoms::error(), "updates must be an array").encode(env));
     };
+    check_apply_budget(&read.doc, &id_list, updates.len(), limits)?;
     let result =
         tarnish_articulated::apply_updates_atomic(updates, &read.doc, &id_list, &apply_opts);
-    let before = read
-        .from_map
-        .then_some((&read.doc, doc_or_handle, Base::Read));
-    apply_result_to_term(env, &target, before, result, &opts, limits.write)
+    let before = (read.source == DocSource::Map).then_some((&read.doc, doc_or_handle, Base::Read));
+    apply_result_to_term(env, &target, before, result, &opts, limits)
 }

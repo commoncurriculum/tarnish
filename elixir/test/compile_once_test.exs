@@ -366,7 +366,7 @@ defmodule Tarnish.CompileOnceTest do
     assert {:ok, "<p>Alpha <strong>gamma</strong></p>"} = Tarnish.Html.to_html(engine, raw_doc)
   end
 
-  test "Tarnish.Articulated supports newBlockAttrs queues and doc_children_to_html with skip_first" do
+  test "Tarnish.Articulated refuses untrusted newBlockAttrs, auto-mints policy ObjectIds, and isolates batch/handle errors" do
     spec = %{
       "schema" => %{
         "nodes" => %{
@@ -391,18 +391,37 @@ defmodule Tarnish.CompileOnceTest do
         },
         "marks" => %{}
       },
-      "parseDOM" => %{"nodes" => %{}, "marks" => %{}}
+      "parseDOM" => %{"nodes" => %{}, "marks" => %{}},
+      "managedBlockAttrs" => %{"card" => ["id"]},
+      "newBlockIdTypes" => ["card"],
+      "uniqueObjectIdAttr" => "id"
     }
 
     engine = Tarnish.Html.compile!(spec)
     schema = Tarnish.Html.schema(engine)
+
+    other_engine =
+      Tarnish.Html.compile!(%{
+        "schema" => %{
+          "nodes" => %{
+            "doc" => %{"content" => "paragraph+"},
+            "paragraph" => %{"content" => "inline*"},
+            "text" => %{"group" => "inline"}
+          },
+          "marks" => %{}
+        },
+        "toDOM" => %{"nodes" => %{"paragraph" => ["p", 0]}, "marks" => %{}},
+        "parseDOM" => %{"nodes" => %{}, "marks" => %{}}
+      })
+
+    orig_id = "507f1f77bcf86cd799439011"
 
     doc = %{
       "type" => "doc",
       "content" => [
         %{
           "type" => "card",
-          "attrs" => %{"id" => "orig-1"},
+          "attrs" => %{"id" => orig_id},
           "content" => [
             %{"type" => "cardTitle", "content" => [%{"type" => "text", "text" => "First"}]},
             %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "Body one"}]}
@@ -422,32 +441,68 @@ defmodule Tarnish.CompileOnceTest do
 
     assert {:ok, handle} = Tarnish.Articulated.open(schema, doc, state)
 
+    # Cross-schema handle use must return an error.
+    assert {:error, msg} = Tarnish.Articulated.doc_to_html(other_engine, handle)
+    assert msg =~ "different schema"
+
+    # Invalid doc structure (empty doc violating `(card | leafCard)+`) must return {:error, _}.
+    assert {:error, _} =
+             Tarnish.Articulated.open(schema, %{"type" => "doc", "content" => []}, "{}")
+
     assert {:ok, ["<p>Body one</p>", nil]} =
              Tarnish.Articulated.doc_children_to_html(engine, handle, %{"card" => 1})
 
+    # Untrusted `newBlockAttrs` in edit JSON must be refused.
+    forged_edit = %{
+      "op" => "insert",
+      "at" => "after",
+      "id" => "base.0:0",
+      "content" => "<card><cardTitle>Second</cardTitle><paragraph>Body two</paragraph></card>",
+      "newBlockAttrs" => %{
+        "card" => [%{"id" => "507f1f77bcf86cd799439022"}]
+      }
+    }
+
+    assert {:ok, %{"refused" => refused}} =
+             Tarnish.Articulated.doc_updates_from_edit(engine, handle, forged_edit, "nb0")
+
+    assert refused =~ "newBlockAttrs"
+
+    # Policy-driven `newBlockIdTypes` automatically mints unique lowercase 24-hex ObjectIds.
     edit = %{
       "op" => "insert",
       "at" => "after",
       "id" => "base.0:0",
       "content" =>
         "<card><cardTitle>Second</cardTitle><paragraph>Body two</paragraph></card>" <>
-          "<card><cardTitle>Third</cardTitle><paragraph>Body three</paragraph></card>",
-      "newBlockAttrs" => %{
-        "card" => [%{"id" => "gen-2"}, %{"id" => "gen-3"}]
-      }
+          "<card><cardTitle>Third</cardTitle><paragraph>Body three</paragraph></card>"
     }
 
     assert {:ok, %{"updates" => updates}} =
-             Tarnish.Articulated.doc_updates_from_edit(schema, handle, edit, "nb1")
+             Tarnish.Articulated.doc_updates_from_edit(engine, handle, edit, "nb1")
 
-    assert {:ok, handle2} = Tarnish.Articulated.doc_apply_updates(schema, handle, updates)
+    assert {:ok, handle2} = Tarnish.Articulated.doc_apply_updates(engine, handle, updates)
 
     assert {:ok, ["<p>Body one</p>", "<p>Body two</p>", "<p>Body three</p>", nil]} =
              Tarnish.Articulated.doc_children_to_html(engine, handle2, %{"card" => 1})
 
     {after_doc, _state} = Tarnish.Articulated.doc_dump(handle2)
-    ids = Enum.map(after_doc["content"], & &1["attrs"]["id"])
-    assert ids == ["orig-1", "gen-2", "gen-3", "leaf-1"]
+    [id1, id2, id3, id4] = Enum.map(after_doc["content"], & &1["attrs"]["id"])
+    assert id1 == orig_id
+    assert Regex.match?(~r/^[0-9a-f]{24}$/, id2)
+    assert Regex.match?(~r/^[0-9a-f]{24}$/, id3)
+    assert length(Enum.uniq([id1, id2, id3])) == 3
+    assert id4 == "leaf-1"
+
+    # Batch NIFs isolate per-item decode errors without aborting valid siblings.
+    batch_results =
+      Tarnish.Articulated.to_xml_batch(engine, [
+        {doc, state},
+        {:not_a_json_doc, state}
+      ])
+
+    assert [{:ok, xml}, {:error, _}] = batch_results
+    assert xml =~ "Body one"
   end
 
   test "Tarnish.Html compiles ArticulatedPolicy and HtmlOptions once at boot" do

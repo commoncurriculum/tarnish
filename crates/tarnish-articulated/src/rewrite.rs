@@ -1,35 +1,37 @@
-//! In-place ID-preserving `rewrite` op matching `articulated-ops`: diffs attributes, inline
-//! content, and child gaps around kept blocks (including `<keep id="..."/>`) without moving or
-//! recreating kept IDs.
+//! In-place ID-preserving `rewrite` op matching `articulated-ops`: diffs attributes (resetting
+//! omitted non-managed attrs to schema defaults), inline content, and child gaps around kept
+//! blocks (including `<keep id="..."/>`) without moving or recreating kept IDs.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tarnish::js::stack;
 use tarnish::transform::{Mappable, Step, Transform};
-use tarnish::{Error, Fragment, Node, Result, Schema, Slice, json};
+use tarnish::{Error, Fragment, Node, Result, Schema, Slice, Value};
 
 use crate::attr_schema::TypeKind;
-use crate::edit::{MarkInheritance, apply_checked, replace_inline, set_changed_attrs};
+use crate::edit::{self, MarkInheritance};
 use crate::find::{self, LocatedBlock};
 use crate::id_list::IdList;
-use crate::xml_parse::{self, IdAttr, NewBlockAttrs, ParseContext, XmlNode};
+use crate::xml_parse::{self, IdAttr, NewBlockAttrs, ParseContext, TrimMode, XmlNode};
+
+type RewriteAttrs = Vec<(String, Option<Value>)>;
 
 enum RewriteNode<'a> {
     Text {
         id: String,
         tag: String,
-        attrs: json::Map,
+        attrs: RewriteAttrs,
         inline: Vec<Node<'a>>,
     },
     Container {
         id: String,
         tag: String,
-        attrs: json::Map,
+        attrs: RewriteAttrs,
         children: Vec<ChildItem<'a>>,
     },
     Leaf {
         id: String,
         tag: String,
-        attrs: json::Map,
+        attrs: RewriteAttrs,
     },
 }
 
@@ -86,18 +88,20 @@ pub(crate) fn run_rewrite<'a>(
     }
 
     let mut targets = Vec::with_capacity(elems.len());
-    let mut seen_ids: FxHashSet<String> =
-        FxHashSet::with_capacity_and_hasher(elems.len(), Default::default());
     for elem in elems {
         let rewrite = parse_rewrite_node(schema, elem, new_attrs, ctx)?;
-        let id = rewrite.id().to_owned();
-        if !seen_ids.insert(id.clone()) {
+        let located = find::locate_block(doc, id_list, rewrite.id())?;
+        targets.push(RewriteTarget { rewrite, located });
+    }
+    let mut seen_ids: FxHashSet<&str> =
+        FxHashSet::with_capacity_and_hasher(targets.len(), Default::default());
+    for target in &targets {
+        if !seen_ids.insert(target.rewrite.id()) {
             return Err(Error::Other(format!(
-                "{id} written twice in the same rewrite"
+                "{} written twice in the same rewrite",
+                target.rewrite.id()
             )));
         }
-        let located = find::locate_block(doc, id_list, &id)?;
-        targets.push(RewriteTarget { rewrite, located });
     }
 
     for i in 0..targets.len() {
@@ -148,27 +152,26 @@ fn parse_keep(xml_node: &XmlNode) -> Result<String> {
         attrs, children, ..
     } = xml_node
     else {
-        return Err(Error::Other(
-            "<keep> takes the id of the node it keeps".into(),
-        ));
+        return Err(Error::Other("expected <keep> element".into()));
     };
-    let kept = attrs
-        .iter()
-        .find(|(key, _)| key == "id")
-        .map(|(_, val)| val.as_str())
-        .filter(|val| !val.is_empty())
-        .ok_or_else(|| Error::Other("<keep> takes the id of the node it keeps".into()))?;
-    for (key, _) in attrs {
-        if key != "id" {
-            return Err(Error::Other(format!("<keep> has no attribute \"{key}\"")));
+    if !children.is_empty() {
+        return Err(Error::Other("<keep> cannot have children".into()));
+    }
+    let mut id: Option<&str> = None;
+    for (key, value) in attrs {
+        if key == "id" {
+            if id.is_some() {
+                return Err(Error::Other("duplicate attribute \"id\" on <keep>".into()));
+            }
+            id = Some(value.as_str());
+        } else {
+            return Err(Error::Other(format!(
+                "<keep> does not take attribute \"{key}\""
+            )));
         }
     }
-    if !children.is_empty() {
-        return Err(Error::Other(format!(
-            "<keep> holds no content; write it as <keep id=\"{kept}\"/>"
-        )));
-    }
-    Ok(kept.to_owned())
+    id.map(str::to_owned)
+        .ok_or_else(|| Error::Other("<keep> requires an id attribute".into()))
 }
 
 fn parse_rewrite_node(
@@ -178,6 +181,45 @@ fn parse_rewrite_node(
     ctx: ParseContext<'_>,
 ) -> Result<RewriteNode<'static>> {
     stack::grow(|| parse_rewrite_node_inner(schema, xml_node, new_attrs, ctx))
+}
+
+fn build_rewrite_attrs(
+    node_type: &tarnish::NodeType<'_>,
+    entries: &[(String, String)],
+    ctx: ParseContext<'_>,
+) -> Result<RewriteAttrs> {
+    let explicit = xml_parse::build_attrs_map(
+        &node_type.spec().attrs,
+        TypeKind::Node,
+        node_type.name(),
+        entries,
+        IdAttr::Skip,
+        Some((node_type.name(), ctx.xml_opts)),
+        ctx.attr_schemas,
+    )?;
+
+    // Mirror articulated-ops `visibleDefaults(type)` overlaid with explicitly written XML attrs
+    // so omitting an attribute resets it to its schema default (including `undefined` defaults).
+    let mut out = Vec::with_capacity(node_type.spec().attrs.len());
+    for (attr_name, spec) in &node_type.spec().attrs {
+        if attr_name == "id" || ctx.xml_opts.is_managed(node_type.name(), attr_name) {
+            continue;
+        }
+        if let Some(val) = explicit.get(attr_name.as_str()) {
+            out.push((attr_name.clone(), Some(val.clone())));
+        } else {
+            match &spec.default {
+                tarnish::AttributeDefault::Value(default_val) => {
+                    out.push((attr_name.clone(), Some(default_val.clone())));
+                }
+                tarnish::AttributeDefault::Undefined => {
+                    out.push((attr_name.clone(), None));
+                }
+                tarnish::AttributeDefault::Required => {}
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn parse_rewrite_node_inner(
@@ -211,26 +253,31 @@ fn parse_rewrite_node_inner(
     if node_type.is_inline() {
         return Err(Error::Other(format!("<{tag}> is inline, not a block")));
     }
-    let attr_map = xml_parse::build_attrs_map(
-        &node_type.spec().attrs,
-        attrs,
-        IdAttr::Skip,
-        Some((node_type.name(), ctx.xml_opts)),
-    )?;
+    let attr_updates = build_rewrite_attrs(&node_type, attrs, ctx)?;
 
     if node_type.is_leaf() {
+        if !children.is_empty() {
+            return Err(Error::Other(format!(
+                "<{tag}> is a leaf node and cannot have content"
+            )));
+        }
         return Ok(RewriteNode::Leaf {
             id,
             tag: tag.clone(),
-            attrs: attr_map,
+            attrs: attr_updates,
         });
     }
     if node_type.inline_content() {
-        let inline = xml_parse::collect_inline_from_xml(schema, children, ctx)?;
+        let trim = if node_type.whitespace() == tarnish::Whitespace::Pre {
+            TrimMode::Preserve
+        } else {
+            TrimMode::Trim
+        };
+        let inline = xml_parse::collect_inline_from_xml(schema, children, trim, ctx)?;
         return Ok(RewriteNode::Text {
             id,
             tag: tag.clone(),
-            attrs: attr_map,
+            attrs: attr_updates,
             inline,
         });
     }
@@ -267,29 +314,40 @@ fn parse_rewrite_node_inner(
     Ok(RewriteNode::Container {
         id,
         tag: tag.clone(),
-        attrs: attr_map,
+        attrs: attr_updates,
         children: out_children,
     })
 }
 
 fn validate_merged_rewrite_attrs(
     node: &Node<'_>,
-    updates: &json::Map,
+    updates: &RewriteAttrs,
     ctx: ParseContext<'_>,
 ) -> Result<()> {
     let Some(schemas) = ctx.attr_schemas else {
         return Ok(());
     };
-    if updates.is_empty() {
+    let any_changed = updates.iter().any(|(key, next)| {
+        let current = node.attrs().get(key.as_str()).map(|val| val.to_value());
+        current.as_ref() != next.as_ref()
+    });
+    if !any_changed {
         return Ok(());
     }
     let mut merged = node.attrs().to_map();
     for (key, value) in updates {
-        merged.insert(key.clone(), value.clone());
+        match value {
+            Some(val) => {
+                merged.insert(key.as_str().into(), val.clone());
+            }
+            None => {
+                merged.remove(key.as_str());
+            }
+        }
     }
     schemas
         .validate_map(TypeKind::Node, node.node_type().name(), &merged)
-        .map_err(Error::Other)
+        .map_err(|err| Error::Other(err.to_string()))
 }
 
 fn rewrite_node<'a>(
@@ -327,21 +385,21 @@ fn rewrite_node_inner<'a>(
                 return Err(Error::Other("node kind mismatch in rewrite".into()));
             }
             validate_merged_rewrite_attrs(&node, &attrs, ctx)?;
-            set_changed_attrs(tr, &node, pos, attrs)
+            edit::set_changed_optional_attrs(tr, &node, pos, attrs)
         }
         RewriteNode::Text { attrs, inline, .. } => {
             if !node.node_type().inline_content() {
                 return Err(Error::Other("node kind mismatch in rewrite".into()));
             }
             validate_merged_rewrite_attrs(&node, &attrs, ctx)?;
-            set_changed_attrs(tr, &node, pos, attrs)?;
+            edit::set_changed_optional_attrs(tr, &node, pos, attrs)?;
             let mapped_pos = tr.mapping().map(pos, 1);
             let current_node = tr
                 .doc()
                 .node_at(mapped_pos)?
                 .ok_or_else(|| Error::Other("block missing during rewrite".into()))?;
             let end = current_node.content().size();
-            replace_inline(
+            edit::replace_inline(
                 tr,
                 &current_node,
                 mapped_pos,
@@ -361,7 +419,7 @@ fn rewrite_node_inner<'a>(
                 return Err(Error::Other("node kind mismatch in rewrite".into()));
             }
             validate_merged_rewrite_attrs(&node, &attrs, ctx)?;
-            set_changed_attrs(tr, &node, pos, attrs)?;
+            edit::set_changed_optional_attrs(tr, &node, pos, attrs)?;
             rewrite_children(doc, id_list, tr, &id, children, &node, pos, ctx)
         }
     }
@@ -398,50 +456,35 @@ fn rewrite_children<'a>(
     let mut leading_gaps: Vec<Gap<'a>> = Vec::new();
 
     for item in written {
-        match item {
-            ChildItem::New(new_node) => pending.push(new_node),
-            ChildItem::Keep(child_id) => {
-                let located = find::locate_block(doc, id_list, &child_id)?;
-                let existing_node = take_child(&mut child_at, located.pos, &child_id, id)?;
-                if located.pos < cursor {
-                    return Err(Error::Other(format!(
-                        "{child_id} is out of order; rewrite can't move nodes"
-                    )));
-                }
-                leading_gaps.push(Gap {
-                    from: cursor,
-                    to: located.pos,
-                    insert: std::mem::take(&mut pending),
-                });
-                cursor = located.pos + existing_node.node_size();
-                kept_list.push(KeptChild {
-                    item: KeptAction::Keep,
-                    existing_node,
-                    existing_pos: located.pos,
-                });
+        let (child_id, action) = match item {
+            ChildItem::New(new_node) => {
+                pending.push(new_node);
+                continue;
             }
+            ChildItem::Keep(child_id) => (child_id, KeptAction::Keep),
             ChildItem::Rewrite(rewrite) => {
                 let child_id = rewrite.id().to_owned();
-                let located = find::locate_block(doc, id_list, &child_id)?;
-                let existing_node = take_child(&mut child_at, located.pos, &child_id, id)?;
-                if located.pos < cursor {
-                    return Err(Error::Other(format!(
-                        "{child_id} is out of order; rewrite can't move nodes"
-                    )));
-                }
-                leading_gaps.push(Gap {
-                    from: cursor,
-                    to: located.pos,
-                    insert: std::mem::take(&mut pending),
-                });
-                cursor = located.pos + existing_node.node_size();
-                kept_list.push(KeptChild {
-                    item: KeptAction::Rewrite(rewrite),
-                    existing_node,
-                    existing_pos: located.pos,
-                });
+                (child_id, KeptAction::Rewrite(rewrite))
             }
+        };
+        let located = find::locate_block(doc, id_list, &child_id)?;
+        let existing_node = take_child(&mut child_at, located.pos, &child_id, id)?;
+        if located.pos < cursor {
+            return Err(Error::Other(format!(
+                "{child_id} is out of order; rewrite can't move nodes"
+            )));
         }
+        leading_gaps.push(Gap {
+            from: cursor,
+            to: located.pos,
+            insert: std::mem::take(&mut pending),
+        });
+        cursor = located.pos + existing_node.node_size();
+        kept_list.push(KeptChild {
+            item: action,
+            existing_node,
+            existing_pos: located.pos,
+        });
     }
 
     let trailing_gap = Gap {
@@ -464,7 +507,7 @@ fn rewrite_children<'a>(
         let after = Fragment::from_array(trailing_gap.insert);
         let insert_pos = before.size();
         let combined = before.append(&after);
-        apply_checked(
+        edit::apply_checked(
             tr,
             Step::ReplaceAround {
                 from: tr.mapping().map(first.from, 1),
@@ -538,7 +581,7 @@ fn apply_gap<'a>(tr: &mut Transform<'a>, gap: Gap<'a>) -> Result<()> {
     } else {
         Slice::new(Fragment::from_array(gap.insert), 0, 0)
     };
-    apply_checked(
+    edit::apply_checked(
         tr,
         Step::Replace {
             from,

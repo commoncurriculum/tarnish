@@ -4,14 +4,15 @@
 //! `tiptap-extension-trailing-break`'s `addTrailingBreaks` directly from the ProseMirror AST
 //! without intermediate DOM trees or regex post-processing.
 
-use std::fmt::Write as _;
-
 use rustc_hash::FxHashMap;
 use tarnish::chunk::Kind;
 use tarnish::js::stack;
 use tarnish::{Error, Node, Result, Value, Whitespace};
 
+use crate::names::is_element_local_name;
 use crate::serialize::escape_attribute;
+
+use super::to_dom::is_valid_css_style_value;
 
 /// Configuration for a single flat-list item node type.
 #[derive(Clone, Debug)]
@@ -52,12 +53,22 @@ impl HtmlOptions {
                     .get("tag")
                     .and_then(Value::as_str)
                     .ok_or_else(|| Error::Type("flatLists entry missing \"tag\"".into()))?;
+                if !is_element_local_name(tag) {
+                    return Err(Error::Range(format!(
+                        "flatLists tag \"{tag}\" is not a valid HTML element name"
+                    )));
+                }
                 let list_style_type = entry_obj
                     .get("listStyleType")
                     .and_then(Value::as_str)
                     .ok_or_else(|| {
                         Error::Type("flatLists entry missing \"listStyleType\"".into())
                     })?;
+                if !is_valid_css_style_value(list_style_type) {
+                    return Err(Error::Range(format!(
+                        "flatLists listStyleType \"{list_style_type}\" is not a valid CSS value"
+                    )));
+                }
                 let is_task = entry_obj
                     .get("task")
                     .and_then(Value::as_bool)
@@ -118,8 +129,7 @@ pub(crate) fn needs_trailing_break(node: &Node<'_>) -> Result<bool> {
     }
     Ok(last
         .text()
-        .and_then(|text| text.as_str())
-        .is_some_and(|s| s.ends_with('\n')))
+        .is_some_and(|text| text.to_string_lossy().ends_with('\n')))
 }
 
 struct ListBlock {
@@ -138,11 +148,12 @@ struct ListItem {
 }
 
 /// Arena of joined/nested flat-list trees matching `JoinListDOMSerializer`'s exact `lastLists`
-/// algorithm (including non-contiguous indent jumps such as `0 -> 2 -> 0`).
+/// algorithm (including non-contiguous indent jumps such as `0 -> 2 -> 0`), stored in a sparse
+/// map so arbitrarily large `indent` values allocate `O(items)` memory rather than `O(indent)`.
 pub(crate) struct FlatListJoiner {
     blocks: Vec<ListBlock>,
     roots: Vec<usize>,
-    last_lists: Vec<Option<usize>>,
+    last_lists: FxHashMap<usize, usize>,
 }
 
 impl FlatListJoiner {
@@ -150,7 +161,7 @@ impl FlatListJoiner {
         Self {
             blocks: Vec::new(),
             roots: Vec::new(),
-            last_lists: Vec::new(),
+            last_lists: FxHashMap::default(),
         }
     }
 
@@ -190,14 +201,13 @@ impl FlatListJoiner {
         let node_name = node.node_type().name();
         let existing_same = self
             .last_lists
-            .get(indent)
+            .get(&indent)
             .copied()
-            .flatten()
             .filter(|&id| self.blocks[id].node_name == node_name);
 
         if let Some(list_id) = existing_same {
             self.blocks[list_id].items.push(item);
-            self.last_lists.truncate(indent + 1);
+            self.last_lists.retain(|&level, _| level <= indent);
             return Ok(());
         }
 
@@ -214,7 +224,7 @@ impl FlatListJoiner {
         // a sibling root list while preserving `last_lists[0..indent]` intact (matches JS
         // `if (indent > 0 && lastLists[indent - 1] !== undefined)`).
         if indent > 0
-            && let Some(parent_list_id) = self.last_lists.get(indent - 1).copied().flatten()
+            && let Some(&parent_list_id) = self.last_lists.get(&(indent - 1))
             && let Some(parent_item) = self.blocks[parent_list_id].items.last_mut()
         {
             parent_item.nested.push(new_list_id);
@@ -222,11 +232,8 @@ impl FlatListJoiner {
             self.roots.push(new_list_id);
         }
 
-        if self.last_lists.len() <= indent {
-            self.last_lists.resize(indent + 1, None);
-        }
-        self.last_lists[indent] = Some(new_list_id);
-        self.last_lists.truncate(indent + 1);
+        self.last_lists.retain(|&level, _| level < indent);
+        self.last_lists.insert(indent, new_list_id);
         Ok(())
     }
 
@@ -247,11 +254,9 @@ impl FlatListJoiner {
             if block.is_task {
                 out.push_str(" data-task-list=\"\"");
             }
-            let _ = write!(
-                out,
-                " style=\"margin-bottom: 0; list-style-type: {};\">",
-                block.list_style_type
-            );
+            out.push_str(" style=\"margin-bottom: 0; list-style-type: ");
+            escape_attribute(out, &block.list_style_type);
+            out.push_str(";\">");
 
             for item in &block.items {
                 if block.is_task {
@@ -294,7 +299,7 @@ fn read_indent(node: &Node<'_>) -> usize {
     match node.attrs().get("indent").map(|val| val.kind()) {
         Some(Kind::Number(num)) => {
             let f = num.as_f64();
-            if f.is_finite() && f >= 0.0 {
+            if f.is_finite() && f >= 0.0 && f < (usize::MAX as f64) {
                 f as usize
             } else {
                 0
@@ -311,9 +316,9 @@ fn node_plain_text(node: &Node<'_>) -> Result<String> {
     for index in 0..node.child_count() {
         let child = node.child(index)?;
         if child.is_text()
-            && let Some(text) = child.text().and_then(|t| t.as_str())
+            && let Some(text) = child.text()
         {
-            out.push_str(text);
+            out.push_str(&text.to_string_lossy());
         }
     }
     Ok(out)
