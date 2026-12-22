@@ -45,18 +45,23 @@ mod atoms {
 }
 
 /// Bounded worker pool shared by batch NIFs so parallel work obeys the thread count passed to
-/// [`load`] instead of oversubscribing Rayon's global pool.
-static BATCH_POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+/// [`load`] instead of oversubscribing Rayon's global pool. `None` when parallelism <= 1 (runs
+/// inline on the dirty CPU scheduler without spawning an idle thread).
+static BATCH_POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
 
-pub(crate) fn batch_pool() -> &'static rayon::ThreadPool {
-    BATCH_POOL.get_or_init(|| {
-        let fallback = std::thread::available_parallelism()
-            .map(|n| (n.get() / 2).clamp(1, 4))
-            .unwrap_or(1);
-        try_build_batch_pool(fallback)
-            .or_else(|_| try_build_batch_pool(1))
-            .expect("single-thread fallback batch pool starts")
-    })
+pub(crate) fn batch_pool() -> Option<&'static rayon::ThreadPool> {
+    BATCH_POOL
+        .get_or_init(|| {
+            let fallback = std::thread::available_parallelism()
+                .map(|n| (n.get() / 2).clamp(1, 4))
+                .unwrap_or(1);
+            if fallback <= 1 {
+                None
+            } else {
+                try_build_batch_pool(fallback).ok()
+            }
+        })
+        .as_ref()
 }
 
 fn try_build_batch_pool(threads: usize) -> Result<rayon::ThreadPool, rayon::ThreadPoolBuildError> {
@@ -121,10 +126,11 @@ pub fn load(_env: Env, info: Term, conversions: Option<&'static dyn Conversions>
         },
     };
     if BATCH_POOL.get().is_none() {
-        let batch_threads = (threads / 2).max(1);
-        let Ok(pool) = try_build_batch_pool(batch_threads).or_else(|_| try_build_batch_pool(1))
-        else {
-            return false;
+        let batch_threads = (threads / 2).clamp(1, 4);
+        let pool = if batch_threads <= 1 {
+            None
+        } else {
+            try_build_batch_pool(batch_threads).ok()
         };
         let _ = BATCH_POOL.set(pool);
     }

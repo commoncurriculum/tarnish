@@ -62,6 +62,7 @@ pub(crate) fn doc_weight(doc: &Node<'_>) -> usize {
 pub(crate) struct BudgetedEnv<'a> {
     env: Env<'a>,
     bounded: bool,
+    read_limited: bool,
     read_left: usize,
     write_left: usize,
     apply_left: usize,
@@ -92,11 +93,27 @@ impl<'a> BudgetedEnv<'a> {
         })
     }
 
+    /// Run a batch NIF handler on a dirty CPU scheduler while enforcing an upfront cumulative
+    /// read-byte cap (`BadArg` on overflow, never allocating past `max_read_bytes`).
+    pub(crate) fn dirty_with_read_limit(
+        env: Env<'a>,
+        max_read_bytes: usize,
+        call: impl FnOnce(&mut BudgetedEnv<'a>) -> Answer<'a>,
+    ) -> NifResult<Term<'a>> {
+        dirty(|limits| {
+            let mut ctx = Self::from_limits(env, limits);
+            ctx.read_limited = true;
+            ctx.read_left = max_read_bytes;
+            call(&mut ctx)
+        })
+    }
+
     fn from_limits(env: Env<'a>, limits: &Limits) -> Self {
         let bounded = limits.read < usize::MAX;
         Self {
             env,
             bounded,
+            read_limited: bounded,
             read_left: limits.read,
             write_left: limits.write,
             apply_left: limits.apply,
@@ -113,6 +130,14 @@ impl<'a> BudgetedEnv<'a> {
         }
     }
 
+    fn read_overflow(&self) -> Unanswered {
+        if self.bounded {
+            Unanswered::Dirty
+        } else {
+            Unanswered::BadArg
+        }
+    }
+
     /// Run `f` under the normal-scheduler wall-clock deadline when bounded, bouncing to dirty
     /// if the deadline expires.
     pub(crate) fn with_deadline<R>(&self, f: impl FnOnce() -> R) -> Result<R, Unanswered> {
@@ -124,10 +149,11 @@ impl<'a> BudgetedEnv<'a> {
     }
 
     pub(crate) fn charge_read(&mut self, work: usize) -> Result<(), Unanswered> {
-        if !self.bounded {
+        if !self.read_limited {
             return Ok(());
         }
-        self.read_left = self.read_left.checked_sub(work).ok_or(Unanswered::Dirty)?;
+        let overflow = self.read_overflow();
+        self.read_left = self.read_left.checked_sub(work).ok_or(overflow)?;
         Ok(())
     }
 
@@ -182,13 +208,15 @@ impl<'a> BudgetedEnv<'a> {
         }
         self.charge_read(bunch_prefix.len())?;
         let (target_count, payload_bytes) = op.target_count_and_bytes();
-        self.charge_read(payload_bytes)?;
-        let per_target = doc_weight(doc.doc())
-            .min(8_192)
-            .saturating_div(16)
-            .saturating_add(doc.id_list().run_count())
+        let doc_factor = doc
+            .doc()
+            .child_count()
+            .max(doc_weight(doc.doc()) / 256)
             .max(1);
-        let edit_work = target_count.saturating_mul(per_target);
+        let per_target = doc_factor.saturating_add(doc.id_list().run_count());
+        let edit_work = target_count
+            .saturating_mul(per_target)
+            .saturating_add(payload_bytes / 16);
         self.apply_left = self
             .apply_left
             .checked_sub(edit_work)
@@ -256,8 +284,11 @@ impl<'a> BudgetedEnv<'a> {
     /// Decode a JSON term (map/list/primitive) within the remaining read budget.
     pub(crate) fn read_json_value(&mut self, term: Term<'a>) -> Result<Value, Unanswered> {
         let mut reader = Reader::new(self.read_left);
-        let value = reader.read(term)?;
-        if self.bounded {
+        let value = reader.read(term).map_err(|err| match err {
+            crate::term::Unread::Heavy => self.read_overflow(),
+            crate::term::Unread::NotJson => Unanswered::BadArg,
+        })?;
+        if self.read_limited {
             self.read_left = reader.left();
         }
         Ok(value)
@@ -270,6 +301,35 @@ impl<'a> BudgetedEnv<'a> {
             return Ok(JsonInput::Raw(raw.to_owned()));
         }
         self.read_json_value(term).map(JsonInput::Value)
+    }
+
+    /// Like [`read_json_input`], isolating per-item `NotJson` errors as `Ok(Err(_))` while still
+    /// aborting the whole batch with `Err(BadArg)` if the cumulative read-byte cap overflows.
+    pub(crate) fn read_json_input_batch(
+        &mut self,
+        term: Term<'a>,
+        invalid_msg: &str,
+    ) -> Result<Result<JsonInput, String>, Unanswered> {
+        if let Ok(raw) = term.decode::<&str>() {
+            self.charge_read(raw.len())?;
+            return Ok(Ok(JsonInput::Raw(raw.to_owned())));
+        }
+        let mut reader = Reader::new(self.read_left);
+        match reader.read(term) {
+            Ok(val) => {
+                if self.read_limited {
+                    self.read_left = reader.left();
+                }
+                Ok(Ok(JsonInput::Value(val)))
+            }
+            Err(crate::term::Unread::Heavy) => Err(self.read_overflow()),
+            Err(crate::term::Unread::NotJson) => {
+                if self.read_limited {
+                    self.read_left = reader.left();
+                }
+                Ok(Err(invalid_msg.to_owned()))
+            }
+        }
     }
 
     /// Decode a ProseMirror document term (JSON string or Elixir map) within the remaining read
@@ -290,15 +350,19 @@ impl<'a> BudgetedEnv<'a> {
                 });
             return Ok(parsed);
         }
-        let (read_result, left) = match share_mode {
+        let read_outcome = match share_mode {
             ShareMode::Track => {
                 view::read_with_left(term, self.read_left, |json| Node::from_json(schema, json))
             }
             ShareMode::Untracked => view::read_untracked_with_left(term, self.read_left, |json| {
                 Node::from_json(schema, json)
             }),
-        }?;
-        if self.bounded {
+        };
+        let (read_result, left) = read_outcome.map_err(|err| match err {
+            crate::term::Unread::Heavy => self.read_overflow(),
+            crate::term::Unread::NotJson => Unanswered::BadArg,
+        })?;
+        if self.read_limited {
             self.read_left = left;
         }
         match read_result {
@@ -307,6 +371,50 @@ impl<'a> BudgetedEnv<'a> {
                 source: DocSource::Map,
             })),
             Err(err) => Ok(Err(err.to_string())),
+        }
+    }
+
+    /// Like [`read_doc`], isolating per-item `NotJson` errors as `Ok(Err(_))` while still aborting
+    /// the whole batch with `Err(BadArg)` if the cumulative read-byte cap overflows.
+    pub(crate) fn read_doc_batch(
+        &mut self,
+        schema: &Schema,
+        term: Term<'a>,
+        share_mode: ShareMode,
+    ) -> Result<Result<ReadDoc, String>, Unanswered> {
+        if let Ok(raw) = term.decode::<&str>() {
+            self.charge_read(raw.len())?;
+            let parsed = Node::from_json_text(schema, raw)
+                .map_err(|err| err.to_string())
+                .map(|doc| ReadDoc {
+                    doc,
+                    source: DocSource::RawJson,
+                });
+            return Ok(parsed);
+        }
+        let read_outcome = match share_mode {
+            ShareMode::Track => {
+                view::read_with_left(term, self.read_left, |json| Node::from_json(schema, json))
+            }
+            ShareMode::Untracked => view::read_untracked_with_left(term, self.read_left, |json| {
+                Node::from_json(schema, json)
+            }),
+        };
+        match read_outcome {
+            Ok((read_result, left)) => {
+                if self.read_limited {
+                    self.read_left = left;
+                }
+                match read_result {
+                    Ok(doc) => Ok(Ok(ReadDoc {
+                        doc,
+                        source: DocSource::Map,
+                    })),
+                    Err(err) => Ok(Err(err.to_string())),
+                }
+            }
+            Err(crate::term::Unread::Heavy) => Err(self.read_overflow()),
+            Err(crate::term::Unread::NotJson) => Ok(Err("document is not valid JSON".to_owned())),
         }
     }
 

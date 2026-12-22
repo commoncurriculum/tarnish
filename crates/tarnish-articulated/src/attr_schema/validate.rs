@@ -306,9 +306,61 @@ impl CompiledSchema {
         }
         Ok(())
     }
+    /// Populate missing nested object properties that declare a JSON Schema `"default"` value.
+    pub fn apply_defaults(&self, value: &mut Value) {
+        stack::grow(|| self.apply_defaults_inner(value));
+    }
+
+    fn apply_defaults_inner(&self, value: &mut Value) {
+        if let Some(branches) = &self.all_of {
+            for branch in branches {
+                branch.apply_defaults(value);
+            }
+        }
+        match value {
+            Value::Object(map) => {
+                if let Some(props) = &self.properties {
+                    for (key, prop_schema) in props {
+                        if let Some(existing) = map.get_mut(key.as_str()) {
+                            prop_schema.apply_defaults(existing);
+                        } else if let Some(default) = &prop_schema.default_value {
+                            let mut val = default.clone();
+                            prop_schema.apply_defaults(&mut val);
+                            map.insert(key.as_str().into(), val);
+                        }
+                    }
+                }
+            }
+            Value::Array(items) => {
+                if let Some(item_schema) = &self.items {
+                    for item in items {
+                        item_schema.apply_defaults(item);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl AttrSchemas {
+    /// Populate nested JSON Schema defaults for a single decoded attribute value on `(kind, type_name)`.
+    pub fn apply_attr_defaults(
+        &self,
+        kind: TypeKind,
+        type_name: &str,
+        attr_name: &str,
+        value: &mut Value,
+    ) {
+        if let Some(prop_schema) = self
+            .get(kind, type_name)
+            .and_then(|schema| schema.properties.as_ref())
+            .and_then(|props| props.get(attr_name))
+        {
+            prop_schema.apply_defaults(value);
+        }
+    }
+
     /// Validate a `json::Map` of attributes against the schema for `(kind, name)`, if declared.
     pub fn validate_map(
         &self,

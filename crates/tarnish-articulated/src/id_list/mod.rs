@@ -529,7 +529,7 @@ impl IdList {
     }
 
     /// Total number of stored runs (both present and deleted tombstones), used for scheduler
-    /// budgeting since `index_of` and `has` scan runs linearly.
+    /// budgeting since mutations rebuild and coalesce runs.
     #[must_use]
     pub fn run_count(&self) -> usize {
         self.runs.len()
@@ -726,6 +726,7 @@ impl IdList {
         }
         self.runs = merged;
         self.len = present_pos;
+        self.rebuild_index();
         Ok(())
     }
 

@@ -167,6 +167,17 @@ impl TagTemplate {
                     None => raw_val.as_ref(),
                 };
                 let tag = HtmlTagName::parse(&format!("{prefix}{chosen}{suffix}"))?;
+                if clamp.is_none()
+                    && matches!(
+                        tag.as_str().to_ascii_lowercase().as_str(),
+                        "script" | "style" | "iframe" | "object" | "embed"
+                    )
+                {
+                    return Err(Error::Syntax(format!(
+                        "disallowed interpolated HTML tag {:?}",
+                        tag.as_str()
+                    )));
+                }
                 Ok(Cow::Owned(tag.as_str().to_owned()))
             }
         }
@@ -614,13 +625,13 @@ impl SpecTemplateKind {
                 if let Some(val) = resolve_attr_path(attrs, attr)
                     && !val.is_null()
                 {
-                    return Ok(DomSpec::Value(val));
+                    return Ok(DomSpec::Text(Cow::Owned(value_to_display_string(&val))));
                 }
                 if let Some(fb) = fallback_attr
                     && let Some(val) = resolve_attr_path(attrs, fb)
                     && !val.is_null()
                 {
-                    return Ok(DomSpec::Value(val));
+                    return Ok(DomSpec::Text(Cow::Owned(value_to_display_string(&val))));
                 }
                 Ok(DomSpec::Text(Cow::Owned(
                     fallback_lit.as_deref().unwrap_or("").to_owned(),

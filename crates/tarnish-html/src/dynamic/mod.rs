@@ -241,9 +241,9 @@ impl DynamicHtml {
         };
         let attrs = first.attrs();
         let spec = tmpl.render(&attrs)?;
-        Target::node(writer, spec, first.attrs_view(), |writer| {
-            stack::grow(|| self.write_with_marks(rest, writer, inner))
-        })
+        let parent = Target::open_mark(writer, spec, first.attrs_view())?;
+        stack::grow(|| self.write_with_marks(rest, writer, inner))?;
+        Target::close_mark(writer, parent)
     }
 
     fn write_container_with_options(

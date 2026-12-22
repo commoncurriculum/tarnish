@@ -210,14 +210,15 @@ pub(crate) fn decode_attr_value(
             Value::Number(_) | Value::Bool(_) | Value::Array(_) | Value::Object(_),
         )) => json::from_str(raw).unwrap_or_else(|_| Value::String(raw.into())),
         _ => {
-            if raw == "true"
-                || raw == "false"
-                || raw == "null"
-                || raw.starts_with('{')
-                || raw.starts_with('[')
-                || is_json_number(raw)
+            let trimmed = raw.trim();
+            if trimmed == "true"
+                || trimmed == "false"
+                || trimmed == "null"
+                || trimmed.starts_with('{')
+                || trimmed.starts_with('[')
+                || is_json_number(trimmed)
             {
-                json::from_str(raw).unwrap_or_else(|_| Value::String(raw.into()))
+                json::from_str(trimmed).unwrap_or_else(|_| Value::String(raw.into()))
             } else {
                 Value::String(raw.into())
             }
@@ -235,6 +236,39 @@ fn is_json_number(raw: &str) -> bool {
         return false;
     }
     raw.parse::<f64>().is_ok_and(f64::is_finite)
+}
+
+fn is_xml_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r')
+}
+
+/// Trim leading XML whitespace only when the leading whitespace run contains a newline
+/// (matches `articulated-ops` `trimRawEdge`, preserving intentional inline spaces like `" hello "`).
+fn trim_xml_edge_start(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut has_newline = false;
+    while i < bytes.len() && is_xml_ws(bytes[i]) {
+        if bytes[i] == b'\n' {
+            has_newline = true;
+        }
+        i += 1;
+    }
+    if has_newline { &s[i..] } else { s }
+}
+
+/// Trim trailing XML whitespace only when the trailing whitespace run contains a newline.
+fn trim_xml_edge_end(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut i = bytes.len();
+    let mut has_newline = false;
+    while i > 0 && is_xml_ws(bytes[i - 1]) {
+        i -= 1;
+        if bytes[i] == b'\n' {
+            has_newline = true;
+        }
+    }
+    if has_newline { &s[..i] } else { s }
 }
 
 pub(crate) fn build_attrs_map(
@@ -279,10 +313,11 @@ pub(crate) fn build_attrs_map(
         if map.contains_key(key.as_str()) {
             return Err(Error::Other(format!("duplicate attribute \"{key}\"")));
         }
-        map.insert(
-            key.as_str().into(),
-            decode_attr_value(spec_attrs, kind, type_name, key, value, attr_schemas),
-        );
+        let mut decoded = decode_attr_value(spec_attrs, kind, type_name, key, value, attr_schemas);
+        if let Some(schemas) = attr_schemas {
+            schemas.apply_attr_defaults(kind, type_name, key, &mut decoded);
+        }
+        map.insert(key.as_str().into(), decoded);
     }
     Ok(map)
 }
@@ -295,7 +330,7 @@ pub(crate) fn parse_inline_nodes(
     ctx: ParseContext<'_>,
 ) -> Result<Vec<Node<'static>>> {
     let raw = match trim {
-        TrimMode::Trim => xml.trim(),
+        TrimMode::Trim => trim_xml_edge_end(trim_xml_edge_start(xml)),
         TrimMode::Preserve => xml,
     };
     if raw.is_empty() {
@@ -309,7 +344,7 @@ pub(crate) fn parse_inline_nodes(
 }
 
 /// Build inline ProseMirror nodes from already-parsed XML children, optionally trimming leading
-/// and trailing whitespace across edge text nodes without cloning the child AST.
+/// and trailing pretty-print newline whitespace across edge text nodes without cloning the child AST.
 pub(crate) fn collect_inline_from_xml(
     schema: &Schema,
     nodes: &[XmlNode],
@@ -325,7 +360,7 @@ pub(crate) fn collect_inline_from_xml(
         while start < end {
             match &nodes[start] {
                 XmlNode::Text(text) => {
-                    let trimmed = text.trim_start();
+                    let trimmed = trim_xml_edge_start(text);
                     if trimmed.is_empty() {
                         start += 1;
                     } else {
@@ -341,14 +376,14 @@ pub(crate) fn collect_inline_from_xml(
         }
         if start == end {
             if let Some(lead) = lead_text {
-                let trimmed = lead.trim_end();
+                let trimmed = trim_xml_edge_end(lead);
                 lead_text = (!trimmed.is_empty()).then_some(trimmed);
             }
         } else {
             while end > start {
                 match &nodes[end - 1] {
                     XmlNode::Text(text) => {
-                        let trimmed = text.trim_end();
+                        let trimmed = trim_xml_edge_end(text);
                         if trimmed.is_empty() {
                             end -= 1;
                         } else {

@@ -9,7 +9,7 @@ use tarnish::{Value, json};
 use tarnish_articulated::ArticulatedPolicy;
 use tarnish_html::DynamicHtml;
 
-use crate::budget::{BudgetedEnv, ShareMode, doc_weight};
+use crate::budget::{BudgetedEnv, ShareMode};
 use crate::prosemirror::{Answer, SchemaResource};
 
 rustler::atoms! {
@@ -50,40 +50,6 @@ impl JsonInput {
             Self::Raw(raw) => json::from_str(&raw).map_err(|err| format!("invalid JSON: {err:?}")),
         }
     }
-
-    pub(crate) fn approx_bytes(&self) -> usize {
-        match self {
-            Self::Raw(raw) => raw.len(),
-            Self::Value(val) => approx_value_bytes(val),
-        }
-    }
-}
-
-fn approx_value_bytes(root: &Value) -> usize {
-    let mut total: usize = 0;
-    let mut stack = vec![root];
-    while let Some(val) = stack.pop() {
-        match val {
-            Value::Null | Value::Bool(_) | Value::Number(_) => {
-                total = total.saturating_add(8);
-            }
-            Value::String(s) => {
-                total = total.saturating_add(s.len().saturating_add(8));
-            }
-            Value::Array(items) => {
-                total = total.saturating_add(16);
-                stack.extend(items.iter());
-            }
-            Value::Object(map) => {
-                total = total.saturating_add(16);
-                for (k, v) in map {
-                    total = total.saturating_add(k.len());
-                    stack.push(v);
-                }
-            }
-        }
-    }
-    total
 }
 
 #[rustler::nif(schedule = "DirtyCpu")]
@@ -183,11 +149,12 @@ where
     R: Send,
     F: Fn(T) -> R + Sync + Send,
 {
-    let pool = crate::batch_pool();
-    if items.len() <= 2 || pool.current_num_threads() <= 1 {
-        items.into_iter().map(work).collect()
-    } else {
-        pool.install(|| items.into_par_iter().map(work).collect())
+    if items.len() <= 2 {
+        return items.into_iter().map(work).collect();
+    }
+    match crate::batch_pool() {
+        Some(pool) => pool.install(|| items.into_par_iter().map(work).collect()),
+        None => items.into_iter().map(work).collect(),
     }
 }
 
@@ -203,10 +170,9 @@ fn html_serialize_batch<'a>(
     if len > MAX_BATCH_ITEMS {
         return Err(rustler::Error::BadArg);
     }
-    BudgetedEnv::dirty(env, |ctx| {
+    BudgetedEnv::dirty_with_read_limit(env, MAX_BATCH_BYTES, |ctx| {
         let engine = &html.engine;
         let mut cursor = docs_term;
-        let mut total_bytes: usize = 0;
         let mut terms: Vec<Term<'a>> = Vec::with_capacity(len);
         let mut remaining = len;
 
@@ -218,17 +184,9 @@ fn html_serialize_batch<'a>(
                     .list_get_cell()
                     .map_err(|_| crate::prosemirror::Unanswered::BadArg)?;
                 cursor = tail;
-                let parsed = match ctx.read_doc(engine.schema(), head, ShareMode::Untracked) {
-                    Ok(Ok(rd)) => {
-                        total_bytes = total_bytes.saturating_add(doc_weight(&rd.doc));
-                        if total_bytes > MAX_BATCH_BYTES {
-                            return Err(crate::prosemirror::Unanswered::BadArg);
-                        }
-                        Ok(rd.doc)
-                    }
-                    Ok(Err(err)) => Err(err),
-                    Err(_) => Err("document is not valid JSON".to_owned()),
-                };
+                let parsed = ctx
+                    .read_doc_batch(engine.schema(), head, ShareMode::Untracked)?
+                    .map(|rd| rd.doc);
                 wave.push(parsed);
             }
             remaining -= wave_len;

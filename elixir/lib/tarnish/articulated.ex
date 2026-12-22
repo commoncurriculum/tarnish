@@ -187,7 +187,7 @@ defmodule Tarnish.Articulated do
           String.t(),
           [map()] | String.t(),
           keyword()
-        ) :: {:ok, map()} | {:error, String.t()}
+        ) :: {:ok, map()} | {:ok, map(), handle()} | {:error, String.t()}
   def apply_updates(target, doc_json, articulated_state, updates, opts \\ [])
       when (is_map(doc_json) or is_binary(doc_json)) and is_binary(articulated_state) and
              (is_list(updates) or is_binary(updates)) do
@@ -226,7 +226,7 @@ defmodule Tarnish.Articulated do
           String.t(),
           [map()] | String.t(),
           keyword()
-        ) :: {:ok, map()} | {:error, String.t()}
+        ) :: {:ok, map()} | {:ok, map(), handle()} | {:error, String.t()}
   def apply_updates_with_html(
         %Tarnish.Html{ref: html_ref},
         doc_json,
@@ -278,7 +278,7 @@ defmodule Tarnish.Articulated do
           [map()] | String.t(),
           %{optional(String.t()) => non_neg_integer()} | nil,
           keyword()
-        ) :: {:ok, map()} | {:error, String.t()}
+        ) :: {:ok, map()} | {:ok, map(), handle()} | {:error, String.t()}
   def apply_updates_with_children_html(
         %Tarnish.Html{ref: html_ref},
         doc_json,

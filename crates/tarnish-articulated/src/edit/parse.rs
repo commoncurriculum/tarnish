@@ -125,7 +125,7 @@ impl EditOp {
                         attrs: parse_attr_entries(obj.get("attrs"))?,
                     },
                     "remove" => {
-                        if obj.get("attrs").is_some_and(|v| !v.is_null()) {
+                        if obj.contains_key("attrs") {
                             return Err(Error::Other("mark remove does not take \"attrs\"".into()));
                         }
                         MarkAction::Remove
@@ -230,7 +230,7 @@ fn require_str<'a>(obj: &'a json::Map, field: &str, op: &str) -> Result<&'a str>
 
 fn optional_str<'a>(obj: &'a json::Map, field: &str) -> Result<Option<&'a str>> {
     match obj.get(field) {
-        None | Some(Value::Null) => Ok(None),
+        None => Ok(None),
         Some(v) => v
             .as_str()
             .map(Some)
@@ -267,9 +267,6 @@ fn parse_attr_entries(val: Option<&Value>) -> Result<Vec<(String, String)>> {
     let Some(val) = val else {
         return Ok(Vec::new());
     };
-    if val.is_null() {
-        return Ok(Vec::new());
-    }
     let arr = val
         .as_array()
         .ok_or_else(|| Error::Type("attrs must be an array".into()))?;
@@ -278,6 +275,7 @@ fn parse_attr_entries(val: Option<&Value>) -> Result<Vec<(String, String)>> {
         let obj = item
             .as_object()
             .ok_or_else(|| Error::Type("attr entry must be an object".into()))?;
+        check_allowed_keys(obj, "attr", &["name", "value"])?;
         let name = obj
             .get("name")
             .and_then(Value::as_str)
@@ -293,7 +291,7 @@ fn parse_attr_entries(val: Option<&Value>) -> Result<Vec<(String, String)>> {
 
 fn parse_optional_nth(val: Option<&Value>) -> Result<Option<usize>> {
     match val {
-        None | Some(Value::Null) => Ok(None),
+        None => Ok(None),
         Some(v) => Ok(Some(id_list::value_to_usize(v, "nth")?)),
     }
 }

@@ -697,3 +697,205 @@ fn enforces_op_set_leaf_retype_id_reservation_and_managed_attr_guards() {
     assert!(XmlOptions::try_from_json(Some(&json::json!({ "section": "not-array" }))).is_err());
     assert!(XmlOptions::try_from_json(Some(&json::json!({ "section": [123] }))).is_err());
 }
+
+#[test]
+fn id_list_delete_range_rebuilds_bunch_index_past_threshold() {
+    // Build an IdList with >32 runs so bunch_index is active, then delete across runs and insert.
+    let mut ids = IdList::from_compact_value(&json::json!({
+        "bunchIds": ["b0"],
+        "signedCounts": [2],
+        "startCounterDeltas": [],
+        "startCounterValues": []
+    }))
+    .expect("ids");
+    for i in 1..=50 {
+        let prev = ids.at(ids.len() - 1).expect("at");
+        let prev_id = tarnish_articulated::ElementId::new(prev.0.to_owned(), prev.1);
+        ids.insert_after(
+            Some(&prev_id),
+            tarnish_articulated::ElementId::new(format!("b{i}"), 0),
+            2,
+        )
+        .expect("insert");
+    }
+    assert!(ids.run_count() > 32);
+
+    // Delete a range in the middle (splits and coalesces runs), then query and insert relative to it.
+    let anchor = ids.at(19).expect("anchor before delete");
+    let anchor_id = tarnish_articulated::ElementId::new(anchor.0.to_owned(), anchor.1);
+    let deleted = ids.at(25).expect("deleted target");
+    let deleted_id = tarnish_articulated::ElementId::new(deleted.0.to_owned(), deleted.1);
+
+    ids.delete_range(20, 40).expect("delete_range");
+    assert!(ids.has(&anchor_id));
+    assert!(!ids.has(&deleted_id));
+    assert_eq!(
+        ids.index_of(&anchor_id, tarnish_articulated::Bias::None),
+        Some(19)
+    );
+    ids.insert_after(
+        Some(&anchor_id),
+        tarnish_articulated::ElementId::new("fresh".to_owned(), 0),
+        3,
+    )
+    .expect("insert_after after delete_range must not panic or corrupt index");
+    assert_eq!(ids.len(), 102 - 20 + 3);
+}
+
+#[test]
+fn populates_nested_json_schema_defaults_preserves_inline_spaces_and_rejects_extra_keys() {
+    let spec = SchemaSpec::from_json(&json::json!({
+        "nodes": {
+            "doc": { "content": "block+" },
+            "paragraph": { "group": "block", "content": "inline*" },
+            "standard": {
+                "group": "block",
+                "atom": true,
+                "attrs": { "standard": {} }
+            },
+            "text": { "group": "inline" }
+        },
+        "marks": {}
+    }))
+    .expect("spec");
+    let schema = Schema::new(spec).expect("schema");
+    let doc = Node::from_json(
+        &schema,
+        &json::json!({
+            "type": "doc",
+            "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "old" }] }]
+        }),
+    )
+    .expect("doc");
+    let ids = IdList::from_compact_value(&json::json!({
+        "bunchIds": ["base.0"],
+        "signedCounts": [doc.content().size()],
+        "startCounterDeltas": [],
+        "startCounterValues": []
+    }))
+    .expect("ids");
+    let attr_schemas = AttrSchemas::from_json(Some(&json::json!({
+        "nodes": {
+            "standard": {
+                "type": "object",
+                "properties": {
+                    "standard": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "code": { "anyOf": [{ "type": "string" }, { "type": "null" }], "default": null },
+                            "grades": { "type": "string", "default": "" }
+                        },
+                        "required": ["id"]
+                    }
+                },
+                "required": ["standard"]
+            }
+        }
+    })))
+    .expect("attr schemas");
+    let edit_opts = EditOptions::new().with_attr_schemas(&attr_schemas);
+
+    // 1. Nested JSON Schema defaults populate missing subfields on insert.
+    let EditResult::Ok { updates, .. } = updates_from_edit(
+        &doc,
+        &ids,
+        &json::json!({
+            "op": "insert",
+            "at": "after",
+            "id": "base.0:0",
+            "content": "<standard standard='{\"id\":\"s1\"}'/>"
+        }),
+        "std1",
+        &edit_opts,
+    ) else {
+        panic!("expected standard insert to succeed");
+    };
+    let ApplyResult::Ok { doc: after_std, .. } = apply_updates_atomic(
+        &updates,
+        &doc,
+        &ids,
+        &ApplyOptions::new()
+            .with_anchor(AnchorPolicy::Required)
+            .with_targets(TargetsPolicy::Required)
+            .with_attr_schemas(&attr_schemas),
+    ) else {
+        panic!("expected apply to succeed");
+    };
+    let std_node = after_std.child(1).expect("standard child");
+    assert_eq!(
+        std_node.attrs().get("standard").map(|v| v.to_value()),
+        Some(json::json!({ "id": "s1", "code": null, "grades": "" }))
+    );
+
+    // 2. Whole-block replace without newlines preserves intentional leading/trailing spaces.
+    let EditResult::Ok {
+        updates: sp_updates,
+        ..
+    } = updates_from_edit(
+        &doc,
+        &ids,
+        &json::json!({
+            "op": "replace",
+            "in": "base.0:0",
+            "content": " hello "
+        }),
+        "sp1",
+        &edit_opts,
+    )
+    else {
+        panic!("expected spaced replace to succeed");
+    };
+    let ApplyResult::Ok { doc: after_sp, .. } = apply_updates_atomic(
+        &sp_updates,
+        &doc,
+        &ids,
+        &ApplyOptions::new()
+            .with_anchor(AnchorPolicy::Required)
+            .with_targets(TargetsPolicy::Required),
+    ) else {
+        panic!("apply spaced replace");
+    };
+    assert_eq!(
+        after_sp.text_content().expect("text").as_str(),
+        Some(" hello ")
+    );
+
+    // 3. EditOp rejects explicit null optional fields and extra keys inside attrs entries.
+    for bad_edit in [
+        json::json!({ "op": "replace", "in": "base.0:0", "find": null, "content": "x" }),
+        json::json!({ "op": "set", "ids": ["base.0:0"], "type": null, "attrs": [{ "name": "a", "value": "b" }] }),
+        json::json!({ "op": "set", "ids": ["base.0:0"], "attrs": [{ "name": "a", "value": "b", "extra": 1 }] }),
+    ] {
+        assert!(
+            matches!(
+                updates_from_edit(&doc, &ids, &bad_edit, "bad", &edit_opts),
+                EditResult::Refused { .. }
+            ),
+            "expected refusal for {bad_edit}"
+        );
+    }
+
+    // 4. Boxed expected rejects extra/unknown keys.
+    for bad_expected in [
+        json::json!({ "val": 1 }),
+        json::json!({ "value": 1, "extra": 2 }),
+    ] {
+        let bad = vec![json::json!({
+            "type": "nodeAttr",
+            "elementId": { "bunchId": "base.0", "counter": 0 },
+            "expected": bad_expected,
+            "attr": "x",
+            "value": 1
+        })];
+        assert!(matches!(
+            apply_updates_atomic(
+                &bad,
+                &doc,
+                &ids,
+                &ApplyOptions::new().with_targets(TargetsPolicy::Required)
+            ),
+            ApplyResult::Conflict { .. }
+        ));
+    }
+}

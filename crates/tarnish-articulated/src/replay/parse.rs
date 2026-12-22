@@ -439,6 +439,11 @@ impl Update {
                         let box_obj = val.as_object().ok_or_else(|| {
                             Error::Type("nodeAttr expected must be an object".into())
                         })?;
+                        if box_obj.keys().any(|k| k.as_str() != "value") {
+                            return Err(Error::Type(
+                                "nodeAttr expected only allows \"value\"".into(),
+                            ));
+                        }
                         ExpectedAttr::Expect(box_obj.get("value").cloned())
                     }
                 };

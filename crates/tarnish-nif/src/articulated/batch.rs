@@ -13,7 +13,7 @@ use super::codec::{
     encode_applied_payload, encode_conflict, encode_doc_unlimited, encode_edit_result_unlimited,
     parse_and_check_updates, render_html_for_mode,
 };
-use crate::budget::{BudgetedEnv, DocEncoding, DocSource, ShareMode, doc_weight};
+use crate::budget::{BudgetedEnv, DocEncoding, DocSource, ShareMode};
 use crate::html::{BATCH_WAVE_SIZE, JsonInput, MAX_BATCH_BYTES, MAX_BATCH_ITEMS, run_batch_wave};
 use crate::prosemirror::Unanswered;
 use crate::share::Base;
@@ -56,14 +56,6 @@ fn check_batch_len(term: Term<'_>) -> NifResult<usize> {
     Ok(len)
 }
 
-fn bump_batch_bytes(total: &mut usize, add: usize) -> Result<(), Unanswered> {
-    *total = total.saturating_add(add);
-    if *total > MAX_BATCH_BYTES {
-        return Err(Unanswered::BadArg);
-    }
-    Ok(())
-}
-
 #[rustler::nif(schedule = "DirtyCpu")]
 pub(super) fn articulated_to_xml_batch<'a>(
     env: Env<'a>,
@@ -72,7 +64,7 @@ pub(super) fn articulated_to_xml_batch<'a>(
     managed_override_term: Term<'a>,
 ) -> NifResult<Term<'a>> {
     let len = check_batch_len(items_term)?;
-    BudgetedEnv::dirty(env, |ctx| {
+    BudgetedEnv::dirty_with_read_limit(env, MAX_BATCH_BYTES, |ctx| {
         let target = TargetSchema::decode(target_term)?;
         let override_opts = decode_managed_attrs_override(ctx, managed_override_term)?;
         let default_opts = XmlOptions::default();
@@ -83,7 +75,6 @@ pub(super) fn articulated_to_xml_batch<'a>(
 
         let schema = target.schema();
         let mut cursor = items_term;
-        let mut total_bytes: usize = 0;
         let mut terms: Vec<Term<'a>> = Vec::with_capacity(len);
         let mut remaining = len;
 
@@ -93,17 +84,12 @@ pub(super) fn articulated_to_xml_batch<'a>(
             for _ in 0..wave_len {
                 let (head, tail) = cursor.list_get_cell().map_err(|_| Unanswered::BadArg)?;
                 cursor = tail;
-                let (doc_term, state): (Term<'a>, String) =
+                let (doc_term, state_term): (Term<'a>, Term<'a>) =
                     head.decode().map_err(|_| Unanswered::BadArg)?;
-                bump_batch_bytes(&mut total_bytes, state.len())?;
-                let doc = match ctx.read_doc(schema, doc_term, ShareMode::Untracked) {
-                    Ok(Ok(rd)) => {
-                        bump_batch_bytes(&mut total_bytes, doc_weight(&rd.doc))?;
-                        Ok(rd.doc)
-                    }
-                    Ok(Err(err)) => Err(err),
-                    Err(_) => Err("document is not valid JSON".to_owned()),
-                };
+                let state = ctx.read_str(state_term)?.to_owned();
+                let doc = ctx
+                    .read_doc_batch(schema, doc_term, ShareMode::Untracked)?
+                    .map(|rd| rd.doc);
                 wave.push(XmlBatchItem { doc, state });
             }
             remaining -= wave_len;
@@ -140,13 +126,12 @@ pub(super) fn articulated_updates_from_edit_batch<'a>(
     items_term: Term<'a>,
 ) -> NifResult<Term<'a>> {
     let len = check_batch_len(items_term)?;
-    BudgetedEnv::dirty(env, |ctx| {
+    BudgetedEnv::dirty_with_read_limit(env, MAX_BATCH_BYTES, |ctx| {
         let target = TargetSchema::decode(target_term)?;
         let schema = target.schema();
         let edit_opts = target.edit_options();
 
         let mut cursor = items_term;
-        let mut total_bytes: usize = 0;
         let mut terms: Vec<Term<'a>> = Vec::with_capacity(len);
         let mut remaining = len;
 
@@ -156,28 +141,18 @@ pub(super) fn articulated_updates_from_edit_batch<'a>(
             for _ in 0..wave_len {
                 let (head, tail) = cursor.list_get_cell().map_err(|_| Unanswered::BadArg)?;
                 cursor = tail;
-                let (doc_term, state, edit_term, bunch_prefix): (
+                let (doc_term, state_term, edit_term, prefix_term): (
                     Term<'a>,
-                    String,
                     Term<'a>,
-                    String,
+                    Term<'a>,
+                    Term<'a>,
                 ) = head.decode().map_err(|_| Unanswered::BadArg)?;
-                bump_batch_bytes(&mut total_bytes, state.len() + bunch_prefix.len())?;
-                let doc = match ctx.read_doc(schema, doc_term, ShareMode::Untracked) {
-                    Ok(Ok(rd)) => {
-                        bump_batch_bytes(&mut total_bytes, doc_weight(&rd.doc))?;
-                        Ok(rd.doc)
-                    }
-                    Ok(Err(err)) => Err(err),
-                    Err(_) => Err("document is not valid JSON".to_owned()),
-                };
-                let edit = match ctx.read_json_input(edit_term) {
-                    Ok(input) => {
-                        bump_batch_bytes(&mut total_bytes, input.approx_bytes())?;
-                        Ok(input)
-                    }
-                    Err(_) => Err("edit is not valid JSON".to_owned()),
-                };
+                let state = ctx.read_str(state_term)?.to_owned();
+                let bunch_prefix = ctx.read_str(prefix_term)?.to_owned();
+                let doc = ctx
+                    .read_doc_batch(schema, doc_term, ShareMode::Untracked)?
+                    .map(|rd| rd.doc);
+                let edit = ctx.read_json_input_batch(edit_term, "edit is not valid JSON")?;
                 wave.push(EditBatchItem {
                     doc,
                     state,
@@ -229,7 +204,7 @@ pub(super) fn articulated_apply_updates_batch<'a>(
     opts_term: Term<'a>,
 ) -> NifResult<Term<'a>> {
     let len = check_batch_len(items_term)?;
-    BudgetedEnv::dirty(env, |ctx| {
+    BudgetedEnv::dirty_with_read_limit(env, MAX_BATCH_BYTES, |ctx| {
         let target = TargetSchema::decode(target_term)?;
         let opts = ApplyOpts::decode(ctx, opts_term)?;
         if opts.return_handle == HandleReturn::Include {
@@ -243,7 +218,6 @@ pub(super) fn articulated_apply_updates_batch<'a>(
         };
 
         let mut cursor = items_term;
-        let mut total_bytes: usize = 0;
         let mut terms: Vec<Term<'a>> = Vec::with_capacity(len);
         let mut remaining = len;
 
@@ -255,27 +229,20 @@ pub(super) fn articulated_apply_updates_batch<'a>(
             for _ in 0..wave_len {
                 let (head, tail) = cursor.list_get_cell().map_err(|_| Unanswered::BadArg)?;
                 cursor = tail;
-                let (doc_term, state, updates_term): (Term<'a>, String, Term<'a>) =
+                let (doc_term, state_term, updates_term): (Term<'a>, Term<'a>, Term<'a>) =
                     head.decode().map_err(|_| Unanswered::BadArg)?;
-                bump_batch_bytes(&mut total_bytes, state.len())?;
-                let (doc, base) = match ctx.read_doc(schema, doc_term, share_mode) {
-                    Ok(Ok(rd)) => {
-                        bump_batch_bytes(&mut total_bytes, doc_weight(&rd.doc))?;
+                let state = ctx.read_str(state_term)?.to_owned();
+                let (doc, base) = match ctx.read_doc_batch(schema, doc_term, share_mode)? {
+                    Ok(rd) => {
                         let base = (opts.encoding == DocEncoding::Term
                             && rd.source == DocSource::Map)
                             .then(|| (rd.doc.clone(), doc_term));
                         (Ok(rd.doc), base)
                     }
-                    Ok(Err(err)) => (Err(err), None),
-                    Err(_) => (Err("document is not valid JSON".to_owned()), None),
+                    Err(err) => (Err(err), None),
                 };
-                let updates = match ctx.read_json_input(updates_term) {
-                    Ok(input) => {
-                        bump_batch_bytes(&mut total_bytes, input.approx_bytes())?;
-                        Ok(input)
-                    }
-                    Err(_) => Err("updates are not valid JSON".to_owned()),
-                };
+                let updates =
+                    ctx.read_json_input_batch(updates_term, "updates are not valid JSON")?;
                 share_bases.push(base);
                 wave.push(ApplyBatchItem {
                     doc,

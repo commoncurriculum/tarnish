@@ -296,3 +296,104 @@ fn handles_huge_flat_list_indent_without_oom_and_recurses_into_containers() {
     assert!(children[3].is_none());
     assert!(children[0].is_some());
 }
+
+#[test]
+fn attr_text_never_injects_raw_elements_and_holeless_block_marks_preserve_children() {
+    let spec = json::json!({
+        "schema": {
+            "nodes": {
+                "doc": { "content": "block+" },
+                "box": { "group": "block", "content": "paragraph+", "marks": "wrap" },
+                "paragraph": { "group": "block", "content": "inline*" },
+                "badge": { "group": "inline", "inline": true, "atom": true, "attrs": { "label": { "default": "" } } },
+                "dyn": { "group": "block", "content": "inline*", "attrs": { "tag": { "default": "p" } } },
+                "text": { "group": "inline" }
+            },
+            "marks": {
+                "wrap": {}
+            }
+        },
+        "toDOM": {
+            "nodes": {
+                "box": ["section", 0],
+                "paragraph": ["p", 0],
+                "badge": ["span", { "$text": "label" }],
+                "dyn": ["${tag}", 0]
+            },
+            "marks": {
+                "wrap": ["aside"]
+            }
+        },
+        "parseDOM": { "nodes": {}, "marks": {} },
+        "htmlOptions": {
+            "trailingBreak": {
+                "html": "<br data-external-trailing-break=\"\">",
+                "emptyFallbackHtml": "<p><br data-external-trailing-break=\"\"></p>"
+            }
+        }
+    });
+    let engine = DynamicHtml::from_json(&spec).expect("compile");
+
+    // 1. Array-valued attribute in {$text} must render as escaped text, never as a DOM element.
+    let xss_doc = Node::from_json(
+        engine.schema(),
+        &json::json!({
+            "type": "doc",
+            "content": [{
+                "type": "paragraph",
+                "content": [{
+                    "type": "badge",
+                    "attrs": { "label": ["script", "alert(1)"] }
+                }]
+            }]
+        }),
+    )
+    .expect("xss doc");
+    let rendered = engine.to_html(&xss_doc).expect("render");
+    assert!(
+        !rendered.contains("<script"),
+        "XSS element injected: {rendered}"
+    );
+    assert!(
+        rendered.contains("<span>[&quot;script&quot;,&quot;alert(1)&quot;]</span>")
+            || rendered.contains(r#"<span>["script","alert(1)"]</span>"#),
+        "got: {rendered}"
+    );
+
+    // 2. Hole-less mark on a container block must still emit children under htmlOptions.
+    let marked_doc = Node::from_json(
+        engine.schema(),
+        &json::json!({
+            "type": "doc",
+            "content": [{
+                "type": "box",
+                "marks": [{ "type": "wrap" }],
+                "content": [{
+                    "type": "paragraph",
+                    "content": [{ "type": "text", "text": "inside" }]
+                }]
+            }]
+        }),
+    )
+    .expect("marked doc");
+    let marked_html = engine.to_html(&marked_doc).expect("render marked");
+    assert_eq!(
+        marked_html,
+        "<aside><section><p>inside</p></section></aside>"
+    );
+
+    // 3. Unclamped ${tag} rejects raw-text/script tags.
+    let script_doc = Node::from_json(
+        engine.schema(),
+        &json::json!({
+            "type": "doc",
+            "content": [{
+                "type": "dyn",
+                "attrs": { "tag": "script" },
+                "content": [{ "type": "text", "text": "alert(1)" }]
+            }]
+        }),
+    )
+    .expect("script doc");
+    assert!(engine.to_html(&script_doc).is_err());
+}

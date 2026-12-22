@@ -217,6 +217,7 @@ pub struct CompiledSchema {
     pub(super) max_items: Option<usize>,
     pub(super) pattern: Option<CompiledPattern>,
     pub(super) error_message: Option<Box<str>>,
+    pub(super) default_value: Option<Value>,
 }
 
 #[derive(Default)]
@@ -423,6 +424,7 @@ impl CompiledSchema {
             max_items: parse_optional_usize("maxItems", obj.get("maxItems"))?,
             pattern,
             error_message,
+            default_value: obj.get("default").cloned(),
         })
     }
 
