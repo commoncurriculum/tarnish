@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use tarnish::transform::{Mappable, MarkOp, Step, StepResult, Transform};
 use tarnish::{Error, Fragment, Mark, Node, NodeType, Result, Slice, Value, json};
 
-use crate::find::{collect_block_ids, find_match, locate_block, whole_text_block};
+use crate::find::{collect_new_block_ids, find_match, locate_block, whole_text_block};
 use crate::generate::{StepIntent, generate_updates_with_meta};
 use crate::id_list::{ElementIdGenerator, IdList};
 use crate::xml_parse::{
@@ -146,49 +146,27 @@ pub(crate) fn replace_inline<'a>(
 
         let old_frag = block.content().cut(start, end);
         let (old_plain, old_offsets) = crate::find::inline_plain_text(&block.copy(old_frag))?;
-        let old_chars: Vec<char> = old_plain.chars().collect();
-        let new_chars: Vec<char> = new_text.chars().collect();
+        let hunks = crate::word_diff::diff_words(&old_plain, &old_offsets, &new_text);
 
-        // Trim unchanged prefix & suffix (only across non-object characters so inline leaf nodes stay exact).
-        let mut prefix = 0usize;
-        while prefix < old_chars.len()
-            && prefix < new_chars.len()
-            && old_chars[prefix] == new_chars[prefix]
-            && old_chars[prefix] != crate::find::OBJECT_CHARACTER
-        {
-            prefix += 1;
-        }
-        let mut suffix = 0usize;
-        while suffix < old_chars.len() - prefix
-            && suffix < new_chars.len() - prefix
-            && old_chars[old_chars.len() - 1 - suffix] == new_chars[new_chars.len() - 1 - suffix]
-            && old_chars[old_chars.len() - 1 - suffix] != crate::find::OBJECT_CHARACTER
-        {
-            suffix += 1;
-        }
-
-        let sub_start = start + old_offsets[prefix];
-        let sub_end = start + old_offsets[old_chars.len() - suffix];
-        let middle: String = new_chars[prefix..new_chars.len() - suffix].iter().collect();
-
-        if sub_start == sub_end && middle.is_empty() {
-            return Ok(());
-        }
-
-        let slice = if middle.is_empty() {
-            Slice::empty()
-        } else {
-            let replaced_frag = block.content().cut(sub_start, sub_end);
-            let marks = if replaced_frag.child_count() > 0 {
-                common_marks(&replaced_frag)?
+        // Apply hunks in reverse document order so earlier positions stay valid without remapping.
+        for hunk in hunks.into_iter().rev() {
+            let sub_start = start + hunk.old_from;
+            let sub_end = start + hunk.old_to;
+            let slice = if hunk.replacement.is_empty() {
+                Slice::empty()
             } else {
-                let resolved = block.resolve(sub_start)?;
-                resolved.marks().iter().collect()
+                let replaced_frag = block.content().cut(sub_start, sub_end);
+                let marks = if replaced_frag.child_count() > 0 {
+                    common_marks(&replaced_frag)?
+                } else {
+                    let resolved = block.resolve(sub_start)?;
+                    resolved.marks().iter().collect()
+                };
+                let text_node = schema.text(hunk.replacement.as_str(), &marks)?;
+                Slice::new(Fragment::from_node(text_node), 0, 0)
             };
-            let text_node = schema.text(middle.as_str(), &marks)?;
-            Slice::new(Fragment::from_node(text_node), 0, 0)
-        };
-        tr.replace(content_start + sub_start, content_start + sub_end, &slice)?;
+            tr.replace(content_start + sub_start, content_start + sub_end, &slice)?;
+        }
         return Ok(());
     }
 
@@ -227,7 +205,6 @@ fn run_edit(
         .and_then(Value::as_str)
         .ok_or_else(|| Error::Type("edit missing op".into()))?;
 
-    let before_ids: HashSet<String> = collect_block_ids(&doc, &id_list)?.into_iter().collect();
     let schema = doc.schema().clone();
     let mut tr = Transform::new(doc.clone());
     let mut intents: Vec<Option<StepIntent>> = Vec::new();
@@ -260,10 +237,7 @@ fn run_edit(
     let mut id_gen = ElementIdGenerator::new(bunch_prefix);
     let (new_id_list, updates) =
         generate_updates_with_meta(&tr, id_list, &mut id_gen, &intents, &matches)?;
-    let new_ids: Vec<String> = collect_block_ids(tr.doc(), &new_id_list)?
-        .into_iter()
-        .filter(|id| !before_ids.contains(id))
-        .collect();
+    let new_ids = collect_new_block_ids(tr.doc(), &new_id_list, &id_gen)?;
 
     Ok((updates, new_ids))
 }

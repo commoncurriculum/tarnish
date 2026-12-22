@@ -1178,6 +1178,390 @@
       ]
     },
     {
+      "name": "replace_multi_word_diff_preserves_middle_and_marks",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "replace",
+        "in": "base:10",
+        "content": "Bake a pizza sliced into 4 wedges."
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Bake a pizza sliced into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "wedges"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Bake a pizza sliced into 4 <bold>wedges</bold>.</paragraph>\n    <paragraph id=\"base:43\">Share with a partner.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "replace",
+          "range": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 11
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 14
+            },
+            "newId": {
+              "bunchId": "ts_replace_multi_word_diff_preserves_middle_and_marks_0",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Draw"
+                }
+              ]
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 11,
+                "count": 4
+              }
+            ]
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Bake"
+              }
+            ]
+          },
+          "structure": false,
+          "matches": [
+            {
+              "ids": [
+                {
+                  "bunchId": "base",
+                  "counter": 10,
+                  "count": 33
+                }
+              ],
+              "slice": {
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "tags": []
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Draw a pizza cut into 4 "
+                      },
+                      {
+                        "type": "text",
+                        "marks": [
+                          {
+                            "type": "bold"
+                          }
+                        ],
+                        "text": "slices"
+                      },
+                      {
+                        "type": "text",
+                        "text": "."
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "type": "replace",
+          "range": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 24
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 26
+            },
+            "newId": {
+              "bunchId": "ts_replace_multi_word_diff_preserves_middle_and_marks_1",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "cut"
+                }
+              ]
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 24,
+                "count": 3
+              }
+            ]
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "text",
+                "text": "sliced"
+              }
+            ]
+          },
+          "structure": false
+        },
+        {
+          "type": "replace",
+          "range": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 35
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 40
+            },
+            "newId": {
+              "bunchId": "ts_replace_multi_word_diff_preserves_middle_and_marks_2",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "text",
+                  "marks": [
+                    {
+                      "type": "bold"
+                    }
+                  ],
+                  "text": "slices"
+                }
+              ]
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 35,
+                "count": 6
+              }
+            ]
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "bold"
+                  }
+                ],
+                "text": "wedges"
+              }
+            ]
+          },
+          "structure": false
+        }
+      ]
+    },
+    {
       "name": "replace_refuses_non_text_block_without_find",
       "doc": {
         "type": "doc",

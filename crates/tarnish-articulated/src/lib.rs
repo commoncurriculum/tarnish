@@ -9,6 +9,7 @@ pub mod generate;
 pub mod id_list;
 pub mod replay;
 pub mod rewrite;
+pub mod word_diff;
 pub mod xml;
 pub mod xml_parse;
 

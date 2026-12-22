@@ -27,12 +27,42 @@ pub struct ArticulatedDocResource {
 #[rustler::resource_impl]
 impl Resource for ArticulatedDocResource {}
 
+macro_rules! read_light {
+    ($env:expr, $expr:expr) => {
+        match $expr {
+            Ok(v) => v,
+            Err(Unread::Heavy) => return Ok(crate::dirty($env)),
+            Err(Unread::NotJson) => return Err(rustler::Error::BadArg),
+        }
+    };
+}
+
 // ---------------------------------------------------------------------------
-// Opaque handle pipeline (open once, run XML / edit / apply / HTML without re-parsing)
+// Opaque handle pipeline (light-first; falls back to DirtyCpu for large docs)
 // ---------------------------------------------------------------------------
 
-#[rustler::nif(schedule = "DirtyCpu")]
+#[rustler::nif]
 fn articulated_open<'a>(
+    env: Env<'a>,
+    schema: ResourceArc<SchemaResource>,
+    doc_term: Term<'a>,
+    state: &str,
+) -> NifResult<Term<'a>> {
+    if state.len() > crate::LIGHT.weight {
+        return Ok(crate::dirty(env));
+    }
+    crate::light(env, || {
+        let mut reader = Reader::new(crate::LIGHT.weight);
+        let input = read_light!(
+            env,
+            JsonInput::read(&mut reader, doc_term, crate::LIGHT.weight)
+        );
+        Ok(do_open(env, &schema.0, input, state))
+    })
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn articulated_open_dirty<'a>(
     env: Env<'a>,
     schema: ResourceArc<SchemaResource>,
     doc_term: Term<'a>,
@@ -42,19 +72,39 @@ fn articulated_open<'a>(
     let Ok(input) = JsonInput::read(&mut reader, doc_term, usize::MAX) else {
         return Err(rustler::Error::BadArg);
     };
+    Ok(do_open(env, &schema.0, input, state))
+}
+
+fn do_open<'a>(env: Env<'a>, schema: &tarnish::Schema, input: JsonInput, state: &str) -> Term<'a> {
     let result = input.into_value().and_then(|val| {
-        let doc = Node::from_json(&schema.0, &val).map_err(|e| e.to_string())?;
+        let doc = Node::from_json(schema, &val).map_err(|e| e.to_string())?;
         let id_list = IdList::from_compact_json_str(state).map_err(|e| e.to_string())?;
         Ok(ArticulatedDocResource { doc, id_list })
     });
     match result {
-        Ok(res) => Ok((ok(), ResourceArc::new(res)).encode(env)),
-        Err(msg) => Ok((error(), msg).encode(env)),
+        Ok(res) => (ok(), ResourceArc::new(res)).encode(env),
+        Err(msg) => (error(), msg).encode(env),
     }
 }
 
-#[rustler::nif(schedule = "DirtyCpu")]
+#[rustler::nif]
 fn articulated_doc_to_xml<'a>(
+    env: Env<'a>,
+    handle: ResourceArc<ArticulatedDocResource>,
+    managed_attrs: Term<'a>,
+) -> NifResult<Term<'a>> {
+    if handle.doc.content().size() > crate::LIGHT.weight {
+        return Ok(crate::dirty(env));
+    }
+    crate::light(env, || {
+        let mut reader = Reader::new(crate::LIGHT.weight);
+        let opts_val = read_light!(env, reader.read(managed_attrs));
+        Ok(do_doc_to_xml(env, &handle, &opts_val))
+    })
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn articulated_doc_to_xml_dirty<'a>(
     env: Env<'a>,
     handle: ResourceArc<ArticulatedDocResource>,
     managed_attrs: Term<'a>,
@@ -63,15 +113,39 @@ fn articulated_doc_to_xml<'a>(
     let Ok(opts_val) = reader.read(managed_attrs) else {
         return Err(rustler::Error::BadArg);
     };
-    let opts = XmlOptions::from_json(Some(&opts_val));
+    Ok(do_doc_to_xml(env, &handle, &opts_val))
+}
+
+fn do_doc_to_xml<'a>(env: Env<'a>, handle: &ArticulatedDocResource, opts_val: &Value) -> Term<'a> {
+    let opts = XmlOptions::from_json(Some(opts_val));
     match to_xml(&handle.doc, &handle.id_list, &opts) {
-        Ok(xml) => Ok((ok(), xml).encode(env)),
-        Err(err) => Ok((error(), err.to_string()).encode(env)),
+        Ok(xml) => (ok(), xml).encode(env),
+        Err(err) => (error(), err.to_string()).encode(env),
     }
 }
 
-#[rustler::nif(schedule = "DirtyCpu")]
+#[rustler::nif]
 fn articulated_doc_updates_from_edit<'a>(
+    env: Env<'a>,
+    handle: ResourceArc<ArticulatedDocResource>,
+    edit_term: Term<'a>,
+    bunch_prefix: &str,
+) -> NifResult<Term<'a>> {
+    if handle.doc.content().size() > crate::LIGHT.weight {
+        return Ok(crate::dirty(env));
+    }
+    crate::light(env, || {
+        let mut reader = Reader::new(crate::LIGHT.weight);
+        let edit_input = read_light!(
+            env,
+            JsonInput::read(&mut reader, edit_term, crate::LIGHT.weight)
+        );
+        Ok(do_doc_edit(env, &handle, edit_input, bunch_prefix))
+    })
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn articulated_doc_updates_from_edit_dirty<'a>(
     env: Env<'a>,
     handle: ResourceArc<ArticulatedDocResource>,
     edit_term: Term<'a>,
@@ -81,6 +155,15 @@ fn articulated_doc_updates_from_edit<'a>(
     let Ok(edit_input) = JsonInput::read(&mut reader, edit_term, usize::MAX) else {
         return Err(rustler::Error::BadArg);
     };
+    Ok(do_doc_edit(env, &handle, edit_input, bunch_prefix))
+}
+
+fn do_doc_edit<'a>(
+    env: Env<'a>,
+    handle: &ArticulatedDocResource,
+    edit_input: JsonInput,
+    bunch_prefix: &str,
+) -> Term<'a> {
     let res = edit_input.into_value().map(|edit_val| {
         match updates_from_edit(
             handle.doc.clone(),
@@ -97,11 +180,31 @@ fn articulated_doc_updates_from_edit<'a>(
             }),
         }
     });
-    Ok(write_edit_result(env, res))
+    write_edit_result(env, res)
+}
+
+#[rustler::nif]
+fn articulated_doc_apply_updates<'a>(
+    env: Env<'a>,
+    handle: ResourceArc<ArticulatedDocResource>,
+    updates_term: Term<'a>,
+    require_anchor: bool,
+) -> NifResult<Term<'a>> {
+    if handle.doc.content().size() > crate::LIGHT.weight {
+        return Ok(crate::dirty(env));
+    }
+    crate::light(env, || {
+        let mut reader = Reader::new(crate::LIGHT.weight);
+        let updates_input = read_light!(
+            env,
+            JsonInput::read(&mut reader, updates_term, crate::LIGHT.weight)
+        );
+        Ok(do_doc_apply(env, &handle, updates_input, require_anchor))
+    })
 }
 
 #[rustler::nif(schedule = "DirtyCpu")]
-fn articulated_doc_apply_updates<'a>(
+fn articulated_doc_apply_updates_dirty<'a>(
     env: Env<'a>,
     handle: ResourceArc<ArticulatedDocResource>,
     updates_term: Term<'a>,
@@ -111,12 +214,21 @@ fn articulated_doc_apply_updates<'a>(
     let Ok(updates_input) = JsonInput::read(&mut reader, updates_term, usize::MAX) else {
         return Err(rustler::Error::BadArg);
     };
+    Ok(do_doc_apply(env, &handle, updates_input, require_anchor))
+}
+
+fn do_doc_apply<'a>(
+    env: Env<'a>,
+    handle: &ArticulatedDocResource,
+    updates_input: JsonInput,
+    require_anchor: bool,
+) -> Term<'a> {
     let updates_val = match updates_input.into_value() {
         Ok(v) => v,
-        Err(e) => return Ok((error(), e).encode(env)),
+        Err(e) => return (error(), e).encode(env),
     };
     let Some(updates) = updates_val.as_array() else {
-        return Ok((error(), "updates must be an array").encode(env));
+        return (error(), "updates must be an array").encode(env);
     };
     match apply_updates_atomic(
         updates,
@@ -124,17 +236,32 @@ fn articulated_doc_apply_updates<'a>(
         handle.id_list.clone(),
         require_anchor,
     ) {
-        ApplyResult::Ok { doc, id_list } => Ok((
+        ApplyResult::Ok { doc, id_list } => (
             ok(),
             ResourceArc::new(ArticulatedDocResource { doc, id_list }),
         )
-            .encode(env)),
-        ApplyResult::Conflict { reason } => Ok((conflict(), reason).encode(env)),
+            .encode(env),
+        ApplyResult::Conflict { reason } => (conflict(), reason).encode(env),
     }
 }
 
-#[rustler::nif(schedule = "DirtyCpu")]
+#[rustler::nif]
 fn articulated_doc_to_html<'a>(
+    env: Env<'a>,
+    html: ResourceArc<HtmlResource>,
+    handle: ResourceArc<ArticulatedDocResource>,
+) -> Term<'a> {
+    if handle.doc.content().size() > crate::LIGHT.weight {
+        return crate::dirty(env);
+    }
+    crate::light(env, || match html.0.to_html(&handle.doc) {
+        Ok(rendered) => (ok(), rendered).encode(env),
+        Err(err) => (error(), err.to_string()).encode(env),
+    })
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn articulated_doc_to_html_dirty<'a>(
     env: Env<'a>,
     html: ResourceArc<HtmlResource>,
     handle: ResourceArc<ArticulatedDocResource>,
@@ -145,12 +272,28 @@ fn articulated_doc_to_html<'a>(
     }
 }
 
-#[rustler::nif(schedule = "DirtyCpu")]
+#[rustler::nif]
 fn articulated_doc_dump<'a>(
     env: Env<'a>,
     handle: ResourceArc<ArticulatedDocResource>,
     raw_json: bool,
 ) -> Term<'a> {
+    if handle.doc.content().size() > crate::LIGHT.weight {
+        return crate::dirty(env);
+    }
+    crate::light(env, || do_doc_dump(env, &handle, raw_json))
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn articulated_doc_dump_dirty<'a>(
+    env: Env<'a>,
+    handle: ResourceArc<ArticulatedDocResource>,
+    raw_json: bool,
+) -> Term<'a> {
+    do_doc_dump(env, &handle, raw_json)
+}
+
+fn do_doc_dump<'a>(env: Env<'a>, handle: &ArticulatedDocResource, raw_json: bool) -> Term<'a> {
     let state = handle.id_list.save_compact_json_string();
     let doc_term = if raw_json {
         handle.doc.to_json().to_string().encode(env)
@@ -160,16 +303,6 @@ fn articulated_doc_dump<'a>(
         writer.write(&val)
     };
     (doc_term, state).encode(env)
-}
-
-macro_rules! read_light {
-    ($env:expr, $expr:expr) => {
-        match $expr {
-            Ok(v) => v,
-            Err(Unread::Heavy) => return Ok(crate::dirty($env)),
-            Err(Unread::NotJson) => return Err(rustler::Error::BadArg),
-        }
-    };
 }
 
 // ---------------------------------------------------------------------------
@@ -344,6 +477,7 @@ fn articulated_apply_updates<'a>(
     state: &str,
     updates_term: Term<'a>,
     require_anchor: bool,
+    raw_json: bool,
 ) -> NifResult<Term<'a>> {
     crate::light(env, || {
         let mut reader = Reader::new(crate::LIGHT.weight);
@@ -364,6 +498,7 @@ fn articulated_apply_updates<'a>(
                 state,
                 updates_input,
                 require_anchor,
+                raw_json,
             ),
         ))
     })
@@ -377,6 +512,7 @@ fn articulated_apply_updates_dirty<'a>(
     state: &str,
     updates_term: Term<'a>,
     require_anchor: bool,
+    raw_json: bool,
 ) -> NifResult<Term<'a>> {
     let mut reader = Reader::new(usize::MAX);
     let Ok(doc_input) = JsonInput::read(&mut reader, doc_term, usize::MAX) else {
@@ -394,6 +530,7 @@ fn articulated_apply_updates_dirty<'a>(
             state,
             updates_input,
             require_anchor,
+            raw_json,
         ),
     ))
 }
@@ -404,6 +541,7 @@ fn articulated_apply_updates_batch<'a>(
     schema: ResourceArc<SchemaResource>,
     items: Vec<(Term<'a>, String, Term<'a>)>,
     require_anchor: bool,
+    raw_json: bool,
 ) -> NifResult<Term<'a>> {
     let mut reader = Reader::new(usize::MAX);
     let mut decoded = Vec::with_capacity(items.len());
@@ -421,7 +559,15 @@ fn articulated_apply_updates_batch<'a>(
     let results: Vec<Result<Value, String>> = decoded
         .into_par_iter()
         .map(|(doc_input, state, updates_input)| {
-            run_apply(s, None, doc_input, &state, updates_input, require_anchor)
+            run_apply(
+                s,
+                None,
+                doc_input,
+                &state,
+                updates_input,
+                require_anchor,
+                raw_json,
+            )
         })
         .collect();
 
@@ -432,7 +578,7 @@ fn articulated_apply_updates_batch<'a>(
     Ok(terms.encode(env))
 }
 
-#[rustler::nif(schedule = "DirtyCpu")]
+#[rustler::nif]
 fn articulated_apply_updates_with_html<'a>(
     env: Env<'a>,
     html: ResourceArc<HtmlResource>,
@@ -440,6 +586,42 @@ fn articulated_apply_updates_with_html<'a>(
     state: &str,
     updates_term: Term<'a>,
     require_anchor: bool,
+    raw_json: bool,
+) -> NifResult<Term<'a>> {
+    crate::light(env, || {
+        let mut reader = Reader::new(crate::LIGHT.weight);
+        let doc_input = read_light!(
+            env,
+            JsonInput::read(&mut reader, doc_term, crate::LIGHT.weight)
+        );
+        let updates_input = read_light!(
+            env,
+            JsonInput::read(&mut reader, updates_term, crate::LIGHT.weight)
+        );
+        Ok(write_edit_result(
+            env,
+            run_apply(
+                html.0.schema(),
+                Some(&html.0),
+                doc_input,
+                state,
+                updates_input,
+                require_anchor,
+                raw_json,
+            ),
+        ))
+    })
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn articulated_apply_updates_with_html_dirty<'a>(
+    env: Env<'a>,
+    html: ResourceArc<HtmlResource>,
+    doc_term: Term<'a>,
+    state: &str,
+    updates_term: Term<'a>,
+    require_anchor: bool,
+    raw_json: bool,
 ) -> NifResult<Term<'a>> {
     let mut reader = Reader::new(usize::MAX);
     let Ok(doc_input) = JsonInput::read(&mut reader, doc_term, usize::MAX) else {
@@ -457,6 +639,7 @@ fn articulated_apply_updates_with_html<'a>(
             state,
             updates_input,
             require_anchor,
+            raw_json,
         ),
     ))
 }
@@ -467,6 +650,7 @@ fn articulated_apply_updates_with_html_batch<'a>(
     html: ResourceArc<HtmlResource>,
     items: Vec<(Term<'a>, String, Term<'a>)>,
     require_anchor: bool,
+    raw_json: bool,
 ) -> NifResult<Term<'a>> {
     let mut reader = Reader::new(usize::MAX);
     let mut decoded = Vec::with_capacity(items.len());
@@ -492,6 +676,7 @@ fn articulated_apply_updates_with_html_batch<'a>(
                 &state,
                 updates_input,
                 require_anchor,
+                raw_json,
             )
         })
         .collect();
@@ -564,6 +749,7 @@ fn run_apply(
     state: &str,
     updates_input: JsonInput,
     require_anchor: bool,
+    raw_json: bool,
 ) -> Result<Value, String> {
     let doc_val = doc_input.into_value()?;
     let updates_val = updates_input.into_value()?;
@@ -578,11 +764,16 @@ fn run_apply(
             doc: after,
             id_list: after_ids,
         } => {
+            let doc_json = if raw_json {
+                Value::String(after.to_json().to_string().into())
+            } else {
+                after.to_json().to_value()
+            };
             let mut out = json::Map::new();
             out.insert(
                 "proseMirror".into(),
                 json::json!({
-                    "json": after.to_json().to_value(),
+                    "json": doc_json,
                     "articulatedState": after_ids.save_compact_json_string()
                 }),
             );

@@ -97,10 +97,17 @@ fn write_block(
     write_indent(indent, out);
     out.push('<');
     out.push_str(name);
-    // id="bunchId:counter"
-    let mut id_buf = String::with_capacity(bunch_id.len() + 12);
-    let _ = write!(&mut id_buf, "{bunch_id}:{counter}");
-    write_xml_attribute("id", &id_buf, out);
+    // Write id="bunchId:counter" directly without allocating a temporary String per block.
+    if bunch_id.contains('"') || bunch_id.contains('&') || bunch_id.contains('<') {
+        let mut id_buf = String::with_capacity(bunch_id.len() + 12);
+        let _ = write!(&mut id_buf, "{bunch_id}:{counter}");
+        write_xml_attribute("id", &id_buf, out);
+    } else {
+        out.push_str(" id=\"");
+        out.push_str(bunch_id);
+        out.push(':');
+        let _ = write!(out, "{counter}\"");
+    }
     write_node_attrs(node, &nt, opts, out)?;
 
     if nt.is_leaf() {

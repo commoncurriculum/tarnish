@@ -37,16 +37,24 @@ pub fn locate_block<'a>(
     Ok((node, pos))
 }
 
-pub fn collect_block_ids(doc: &Node<'_>, id_list: &IdList) -> Result<Vec<String>> {
+pub fn collect_new_block_ids(
+    doc: &Node<'_>,
+    id_list: &IdList,
+    id_gen: &crate::id_list::ElementIdGenerator,
+) -> Result<Vec<String>> {
+    if id_gen.emitted_count() == 0 {
+        return Ok(Vec::new());
+    }
     let mut ids = Vec::new();
-    walk_block_ids(doc, 0, id_list, &mut ids)?;
+    walk_new_block_ids(doc, 0, id_list, id_gen, &mut ids)?;
     Ok(ids)
 }
 
-fn walk_block_ids(
+fn walk_new_block_ids(
     node: &Node<'_>,
     base_pos: usize,
     id_list: &IdList,
+    id_gen: &crate::id_list::ElementIdGenerator,
     out: &mut Vec<String>,
 ) -> Result<()> {
     let mut offset = 0usize;
@@ -54,9 +62,12 @@ fn walk_block_ids(
         let child = node.child(i)?;
         if !child.node_type().is_inline() {
             let pos = base_pos + offset;
-            out.push(id_list.at_id(pos)?.format());
+            let (bunch_id, counter) = id_list.at(pos)?;
+            if id_gen.owns_bunch(bunch_id) {
+                out.push(format!("{bunch_id}:{counter}"));
+            }
             if !child.node_type().inline_content() && !child.node_type().is_leaf() {
-                walk_block_ids(&child, pos + 1, id_list, out)?;
+                walk_new_block_ids(&child, pos + 1, id_list, id_gen, out)?;
             }
         }
         offset += child.node_size();

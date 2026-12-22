@@ -571,6 +571,21 @@ impl ElementIdGenerator {
         self.bunch_counter += 1;
         ElementId::new(bunch_id, 0)
     }
+
+    pub fn emitted_count(&self) -> u64 {
+        self.bunch_counter
+    }
+
+    pub fn owns_bunch(&self, bunch_id: &str) -> bool {
+        if self.bunch_counter == 0 {
+            return false;
+        }
+        bunch_id
+            .strip_prefix(self.prefix.as_str())
+            .and_then(|rest| rest.strip_prefix('.'))
+            .and_then(|num| num.parse::<u64>().ok())
+            .is_some_and(|n| n < self.bunch_counter)
+    }
 }
 
 #[cfg(test)]

@@ -14,27 +14,36 @@ defmodule Tarnish.Articulated do
   @type doc_input :: map() | String.t()
   @type handle :: reference()
 
-  # -- Opaque handle pipeline (open once, run XML / edit / apply / HTML without re-parsing) --
+  # -- Opaque handle pipeline (light-first; falls back to DirtyCpu for large docs) --
 
   @spec open(Tarnish.Schema.t(), doc_input(), String.t()) ::
           {:ok, handle()} | {:error, String.t()}
   def open(schema, doc_json, articulated_state)
       when is_reference(schema) and (is_map(doc_json) or is_binary(doc_json)) and
              is_binary(articulated_state) do
-    @native.articulated_open(schema, doc_json, articulated_state)
+    case @native.articulated_open(schema, doc_json, articulated_state) do
+      :dirty -> @native.articulated_open_dirty(schema, doc_json, articulated_state)
+      result -> result
+    end
   end
 
   @spec doc_to_xml(handle(), map()) :: {:ok, String.t()} | {:error, String.t()}
   def doc_to_xml(handle, managed_attrs \\ %{})
       when is_reference(handle) and is_map(managed_attrs) do
-    @native.articulated_doc_to_xml(handle, managed_attrs)
+    case @native.articulated_doc_to_xml(handle, managed_attrs) do
+      :dirty -> @native.articulated_doc_to_xml_dirty(handle, managed_attrs)
+      result -> result
+    end
   end
 
   @spec doc_updates_from_edit(handle(), map() | String.t(), String.t()) ::
           {:ok, map()} | {:error, String.t()}
   def doc_updates_from_edit(handle, edit, bunch_prefix \\ "tarnish")
       when is_reference(handle) and (is_map(edit) or is_binary(edit)) and is_binary(bunch_prefix) do
-    @native.articulated_doc_updates_from_edit(handle, edit, bunch_prefix)
+    case @native.articulated_doc_updates_from_edit(handle, edit, bunch_prefix) do
+      :dirty -> @native.articulated_doc_updates_from_edit_dirty(handle, edit, bunch_prefix)
+      result -> result
+    end
   end
 
   @spec doc_apply_updates(handle(), [map()] | String.t(), keyword()) ::
@@ -42,18 +51,29 @@ defmodule Tarnish.Articulated do
   def doc_apply_updates(handle, updates, opts \\ [])
       when is_reference(handle) and (is_list(updates) or is_binary(updates)) do
     require_anchor = Keyword.get(opts, :require_anchor, true)
-    @native.articulated_doc_apply_updates(handle, updates, require_anchor)
+
+    case @native.articulated_doc_apply_updates(handle, updates, require_anchor) do
+      :dirty -> @native.articulated_doc_apply_updates_dirty(handle, updates, require_anchor)
+      result -> result
+    end
   end
 
   @spec doc_to_html(Tarnish.Html.t(), handle()) :: {:ok, String.t()} | {:error, String.t()}
   def doc_to_html(%Tarnish.Html{ref: html_ref}, handle) when is_reference(handle) do
-    @native.articulated_doc_to_html(html_ref, handle)
+    case @native.articulated_doc_to_html(html_ref, handle) do
+      :dirty -> @native.articulated_doc_to_html_dirty(html_ref, handle)
+      result -> result
+    end
   end
 
   @spec doc_dump(handle(), keyword()) :: {map() | String.t(), String.t()}
   def doc_dump(handle, opts \\ []) when is_reference(handle) do
     raw_json = Keyword.get(opts, :raw_json, false)
-    @native.articulated_doc_dump(handle, raw_json)
+
+    case @native.articulated_doc_dump(handle, raw_json) do
+      :dirty -> @native.articulated_doc_dump_dirty(handle, raw_json)
+      result -> result
+    end
   end
 
   # -- Stateless API (accepts decoded Elixir maps or raw JSON binary strings) --
@@ -130,13 +150,15 @@ defmodule Tarnish.Articulated do
       when is_reference(schema) and (is_map(doc_json) or is_binary(doc_json)) and
              is_binary(articulated_state) and (is_list(updates) or is_binary(updates)) do
     require_anchor = Keyword.get(opts, :require_anchor, true)
+    raw_json = Keyword.get(opts, :raw_json, false)
 
     case @native.articulated_apply_updates(
            schema,
            doc_json,
            articulated_state,
            updates,
-           require_anchor
+           require_anchor,
+           raw_json
          ) do
       :dirty ->
         @native.articulated_apply_updates_dirty(
@@ -144,7 +166,8 @@ defmodule Tarnish.Articulated do
           doc_json,
           articulated_state,
           updates,
-          require_anchor
+          require_anchor,
+          raw_json
         )
 
       result ->
@@ -160,7 +183,8 @@ defmodule Tarnish.Articulated do
   def apply_updates_batch(schema, items, opts \\ [])
       when is_reference(schema) and is_list(items) do
     require_anchor = Keyword.get(opts, :require_anchor, true)
-    @native.articulated_apply_updates_batch(schema, items, require_anchor)
+    raw_json = Keyword.get(opts, :raw_json, false)
+    @native.articulated_apply_updates_batch(schema, items, require_anchor, raw_json)
   end
 
   @spec apply_updates_with_html(
@@ -180,14 +204,29 @@ defmodule Tarnish.Articulated do
       when (is_map(doc_json) or is_binary(doc_json)) and is_binary(articulated_state) and
              (is_list(updates) or is_binary(updates)) do
     require_anchor = Keyword.get(opts, :require_anchor, true)
+    raw_json = Keyword.get(opts, :raw_json, false)
 
-    @native.articulated_apply_updates_with_html(
-      html_ref,
-      doc_json,
-      articulated_state,
-      updates,
-      require_anchor
-    )
+    case @native.articulated_apply_updates_with_html(
+           html_ref,
+           doc_json,
+           articulated_state,
+           updates,
+           require_anchor,
+           raw_json
+         ) do
+      :dirty ->
+        @native.articulated_apply_updates_with_html_dirty(
+          html_ref,
+          doc_json,
+          articulated_state,
+          updates,
+          require_anchor,
+          raw_json
+        )
+
+      result ->
+        result
+    end
   end
 
   @spec apply_updates_with_html_batch(
@@ -198,6 +237,7 @@ defmodule Tarnish.Articulated do
   def apply_updates_with_html_batch(%Tarnish.Html{ref: html_ref}, items, opts \\ [])
       when is_list(items) do
     require_anchor = Keyword.get(opts, :require_anchor, true)
-    @native.articulated_apply_updates_with_html_batch(html_ref, items, require_anchor)
+    raw_json = Keyword.get(opts, :raw_json, false)
+    @native.articulated_apply_updates_with_html_batch(html_ref, items, require_anchor, raw_json)
   end
 end
