@@ -12,9 +12,23 @@ use crate::names::NameKind;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HtmlTagName(Box<str>);
 
+fn is_safe_raw_html_name(raw: &str) -> bool {
+    !raw.is_empty()
+        && !raw.bytes().any(|b| {
+            b.is_ascii_control()
+                || b.is_ascii_whitespace()
+                || matches!(b, b'<' | b'>' | b'"' | b'\'' | b'=' | b'/')
+        })
+}
+
 impl HtmlTagName {
     pub(crate) fn parse(raw: &str) -> Result<Self> {
         NameKind::Element.validate(raw)?;
+        if !is_safe_raw_html_name(raw) {
+            return Err(Error::Range(format!(
+                "HTML tag \"{raw}\" contains forbidden HTML syntax characters"
+            )));
+        }
         Ok(Self(raw.into()))
     }
 
@@ -30,6 +44,11 @@ pub(crate) struct HtmlAttrName(Box<str>);
 impl HtmlAttrName {
     pub(crate) fn parse(raw: &str) -> Result<Self> {
         NameKind::Attribute.validate(raw)?;
+        if !is_safe_raw_html_name(raw) {
+            return Err(Error::Range(format!(
+                "HTML attribute \"{raw}\" contains forbidden HTML syntax characters"
+            )));
+        }
         Ok(Self(raw.into()))
     }
 

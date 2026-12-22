@@ -192,14 +192,11 @@ pub(crate) fn generate_updates_with_meta(
                 let mut obj = json::Map::new();
                 obj.insert("type".into(), Value::String("nodeAttr".into()));
                 obj.insert("elementId".into(), id_list.at_id(*pos)?.to_json());
-                match expected {
-                    Some(exp) => {
-                        obj.insert("expected".into(), exp);
-                    }
-                    None => {
-                        obj.insert("expectedAbsent".into(), Value::Bool(true));
-                    }
+                let mut expected_box = json::Map::new();
+                if let Some(exp) = expected {
+                    expected_box.insert("value".into(), exp);
                 }
+                obj.insert("expected".into(), Value::Object(expected_box));
                 obj.insert("attr".into(), Value::String(attr.as_str().into()));
                 if let Some(val) = value {
                     obj.insert("value".into(), val.clone());
@@ -207,12 +204,8 @@ pub(crate) fn generate_updates_with_meta(
                 updates.push(Value::Object(obj));
             }
             Step::DocAttr { attr, value } => {
-                let expected = doc.attrs().get(attr).map(|val| val.to_value());
                 let mut obj = json::Map::new();
                 obj.insert("type".into(), Value::String("docAttr".into()));
-                if let Some(exp) = expected {
-                    obj.insert("expected".into(), exp);
-                }
                 obj.insert("attr".into(), Value::String(attr.as_str().into()));
                 if let Some(val) = value {
                     obj.insert("value".into(), val.clone());

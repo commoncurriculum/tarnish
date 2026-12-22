@@ -4,8 +4,8 @@ use rustc_hash::FxHashMap;
 use rustler::{Encoder, Env, Resource, ResourceArc, Term};
 use tarnish::{Change, Node, Schema};
 use tarnish_articulated::{
-    AnchorPolicy, ApplyOptions, ApplyResult, ArticulatedPolicy, EditOptions, EditResult,
-    TargetsPolicy, ValidatedDoc, XmlOptions,
+    AnchorPolicy, ApplyOptions, ArticulatedPolicy, EditOptions, EditResult, TargetsPolicy, Update,
+    ValidatedApplyResult, ValidatedDoc, XmlOptions,
 };
 use tarnish_html::DynamicHtml;
 
@@ -247,21 +247,29 @@ pub(crate) fn decode_managed_attrs_override<'a>(
     if obj.is_empty() {
         return Ok(None);
     }
-    let mut map = std::collections::HashMap::with_capacity(obj.len());
-    for (node_name, list_val) in obj {
-        let Some(arr) = list_val.as_array() else {
-            return Err(Unanswered::BadArg);
-        };
-        let mut attrs = Vec::with_capacity(arr.len());
-        for item in arr {
-            let Some(attr) = item.as_str() else {
-                return Err(Unanswered::BadArg);
-            };
-            attrs.push(attr.to_owned());
-        }
-        map.insert(node_name.to_string(), attrs);
+    XmlOptions::try_from_json(Some(&val))
+        .map(Some)
+        .map_err(|_| Unanswered::BadArg)
+}
+
+/// Parse an `updates` JSON array and enforce [`TargetsPolicy::Required`] up front so malformed
+/// or target-stripped updates consistently return `{:error, reason}` rather than a conflict.
+pub(crate) fn parse_and_check_updates(
+    val: &tarnish::Value,
+    targets: TargetsPolicy,
+) -> Result<Vec<Update>, String> {
+    let Some(arr) = val.as_array() else {
+        return Err("updates must be an array".to_owned());
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for raw in arr {
+        let update = Update::from_json(raw).map_err(|err| err.to_string())?;
+        out.push(update);
     }
-    Ok(Some(XmlOptions::from(map)))
+    if targets == TargetsPolicy::Required && !out.iter().all(Update::has_targets) {
+        return Err("updates require original targets and values".to_owned());
+    }
+    Ok(out)
 }
 
 pub(crate) enum RenderedHtml {
@@ -412,17 +420,14 @@ pub(crate) fn apply_result_to_term<'a>(
     ctx: &mut BudgetedEnv<'a>,
     target: &TargetSchema,
     before: Option<(&Node<'static>, Term<'a>, Base)>,
-    result: ApplyResult<'static>,
+    before_html_weight: usize,
+    result: ValidatedApplyResult<'static>,
     opts: &ApplyOpts,
 ) -> Answer<'a> {
     match result {
-        ApplyResult::Ok { doc, id_list } => {
-            let validated = match ValidatedDoc::new(target.schema(), doc, id_list) {
-                Ok(vdoc) => vdoc,
-                Err(err) => return Ok(ctx.error(err.to_string())),
-            };
+        ValidatedApplyResult::Ok(validated) => {
             if opts.html_mode != HtmlMode::None {
-                ctx.charge_html(validated.doc())?;
+                ctx.charge_html_serialize_growth(before_html_weight, validated.doc())?;
             }
             let rendered = match render_html_for_mode(
                 target,
@@ -451,7 +456,7 @@ pub(crate) fn apply_result_to_term<'a>(
                 handle,
             ))
         }
-        ApplyResult::Conflict { reason } => Ok(ctx.conflict_map(reason)),
+        ValidatedApplyResult::Conflict { reason } => Ok(ctx.conflict_map(reason)),
         _ => Ok(ctx.error("unexpected apply result")),
     }
 }

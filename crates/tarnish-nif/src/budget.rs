@@ -5,9 +5,12 @@
 //! budget-enforced methods. Cumulative decrements ensure a single call cannot bypass scheduler
 //! limits by making multiple medium-sized reads or writes.
 
+use std::time::Duration;
+
 use rustler::{Encoder, Env, NifResult, Term};
+use tarnish::js::deadline;
 use tarnish::{Change, Node, Schema, Value};
-use tarnish_articulated::{EditResult, IdList, ValidatedDoc};
+use tarnish_articulated::{EditOp, EditResult, IdList, Update, ValidatedDoc};
 
 use crate::html::JsonInput;
 use crate::prosemirror::{Answer, Limits, Unanswered, dirty, normal, within_size};
@@ -15,9 +18,11 @@ use crate::share::{self, Base};
 use crate::term::{Reader, Writer};
 use crate::view;
 
-/// Multiplier turning stored `IdList` run count (including tombstones) into read-budget weight
-/// since `index_of` / `has` scan runs linearly.
+/// Multiplier turning stored `IdList` run count (including tombstones) into read-budget weight.
 const TOMBSTONE_WEIGHT_PER_RUN: usize = 16;
+
+/// Normal-scheduler byte budget for DOM-less HTML serialization (linear traversal, ~3 µs/KB).
+const HTML_SERIALIZE_BUDGET: usize = 65_536;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DocEncoding {
@@ -60,7 +65,8 @@ pub(crate) struct BudgetedEnv<'a> {
     read_left: usize,
     write_left: usize,
     apply_left: usize,
-    html_left: usize,
+    html_parse_left: usize,
+    html_serialize_left: usize,
 }
 
 impl<'a> BudgetedEnv<'a> {
@@ -94,12 +100,27 @@ impl<'a> BudgetedEnv<'a> {
             read_left: limits.read,
             write_left: limits.write,
             apply_left: limits.apply,
-            html_left: if bounded {
+            html_parse_left: if bounded {
                 crate::LIGHT.weight
             } else {
                 usize::MAX
             },
+            html_serialize_left: if bounded {
+                HTML_SERIALIZE_BUDGET
+            } else {
+                usize::MAX
+            },
         }
+    }
+
+    /// Run `f` under the normal-scheduler wall-clock deadline when bounded, bouncing to dirty
+    /// if the deadline expires.
+    pub(crate) fn with_deadline<R>(&self, f: impl FnOnce() -> R) -> Result<R, Unanswered> {
+        if !self.bounded {
+            return Ok(f());
+        }
+        let limit = crate::LIGHT.time.unwrap_or(Duration::from_micros(500));
+        deadline::within(limit, f).ok_or(Unanswered::Dirty)
     }
 
     pub(crate) fn charge_read(&mut self, work: usize) -> Result<(), Unanswered> {
@@ -121,23 +142,58 @@ impl<'a> BudgetedEnv<'a> {
     pub(crate) fn charge_apply(
         &mut self,
         doc: &ValidatedDoc<'_>,
-        updates_len: usize,
+        updates: &[Update],
     ) -> Result<(), Unanswered> {
         if !self.bounded {
             return Ok(());
         }
-        let step_work = updates_len.saturating_mul(doc.doc().child_count().max(1));
+        let doc_factor = doc
+            .doc()
+            .child_count()
+            .max(doc_weight(doc.doc()) / 256)
+            .max(1);
+        let target_work: usize = updates
+            .iter()
+            .map(Update::target_work)
+            .fold(0usize, usize::saturating_add);
+        let step_work = updates
+            .len()
+            .saturating_mul(doc_factor)
+            .saturating_add(target_work);
         self.apply_left = self
             .apply_left
             .checked_sub(step_work)
             .ok_or(Unanswered::Dirty)?;
-        let id_work = updates_len.saturating_mul(
-            doc.id_list()
-                .run_count()
-                .saturating_mul(TOMBSTONE_WEIGHT_PER_RUN)
-                .max(1),
-        );
+        let id_work = updates
+            .len()
+            .saturating_mul(doc.id_list().run_count().saturating_add(updates.len()))
+            .saturating_mul(TOMBSTONE_WEIGHT_PER_RUN);
         self.charge_read(id_work)
+    }
+
+    pub(crate) fn charge_edit(
+        &mut self,
+        doc: &ValidatedDoc<'_>,
+        op: &EditOp,
+        bunch_prefix: &str,
+    ) -> Result<(), Unanswered> {
+        if !self.bounded {
+            return Ok(());
+        }
+        self.charge_read(bunch_prefix.len())?;
+        let (target_count, payload_bytes) = op.target_count_and_bytes();
+        self.charge_read(payload_bytes)?;
+        let per_target = doc_weight(doc.doc())
+            .min(8_192)
+            .saturating_div(16)
+            .saturating_add(doc.id_list().run_count())
+            .max(1);
+        let edit_work = target_count.saturating_mul(per_target);
+        self.apply_left = self
+            .apply_left
+            .checked_sub(edit_work)
+            .ok_or(Unanswered::Dirty)?;
+        Ok(())
     }
 
     pub(crate) fn charge_validated_doc(
@@ -152,13 +208,29 @@ impl<'a> BudgetedEnv<'a> {
         self.charge_read(work)
     }
 
-    pub(crate) fn charge_html(&mut self, doc: &Node<'_>) -> Result<(), Unanswered> {
+    pub(crate) fn charge_html_serialize(&mut self, doc: &Node<'_>) -> Result<(), Unanswered> {
         if !self.bounded {
             return Ok(());
         }
-        self.html_left = self
-            .html_left
+        self.html_serialize_left = self
+            .html_serialize_left
             .checked_sub(doc_weight(doc))
+            .ok_or(Unanswered::Dirty)?;
+        Ok(())
+    }
+
+    pub(crate) fn charge_html_serialize_growth(
+        &mut self,
+        before_weight: usize,
+        after: &Node<'_>,
+    ) -> Result<(), Unanswered> {
+        if !self.bounded {
+            return Ok(());
+        }
+        let growth = doc_weight(after).saturating_sub(before_weight);
+        self.html_serialize_left = self
+            .html_serialize_left
+            .checked_sub(growth)
             .ok_or(Unanswered::Dirty)?;
         Ok(())
     }
@@ -167,8 +239,8 @@ impl<'a> BudgetedEnv<'a> {
         if !self.bounded {
             return Ok(());
         }
-        self.html_left = self
-            .html_left
+        self.html_parse_left = self
+            .html_parse_left
             .checked_sub(html.len())
             .ok_or(Unanswered::Dirty)?;
         Ok(())
@@ -218,36 +290,36 @@ impl<'a> BudgetedEnv<'a> {
                 });
             return Ok(parsed);
         }
-        let read_result = match share_mode {
+        let (read_result, left) = match share_mode {
             ShareMode::Track => {
-                view::read(term, self.read_left, |json| Node::from_json(schema, json))
+                view::read_with_left(term, self.read_left, |json| Node::from_json(schema, json))
             }
-            ShareMode::Untracked => {
-                view::read_untracked(term, self.read_left, |json| Node::from_json(schema, json))
-            }
+            ShareMode::Untracked => view::read_untracked_with_left(term, self.read_left, |json| {
+                Node::from_json(schema, json)
+            }),
         }?;
+        if self.bounded {
+            self.read_left = left;
+        }
         match read_result {
-            Ok(doc) => {
-                self.charge_read(doc_weight(&doc))?;
-                Ok(Ok(ReadDoc {
-                    doc,
-                    source: DocSource::Map,
-                }))
-            }
+            Ok(doc) => Ok(Ok(ReadDoc {
+                doc,
+                source: DocSource::Map,
+            })),
             Err(err) => Ok(Err(err.to_string())),
         }
     }
 
     /// Decode and validate a `(doc_term, state_term)` pair into a [`ValidatedDoc`], charging
-    /// both document weight and `IdList` tombstone weight.
+    /// state bytes once, document read weight, and `IdList` tombstone weight before `doc.check()`.
     pub(crate) fn read_validated_doc(
         &mut self,
         schema: &Schema,
         doc_term: Term<'a>,
-        state: &str,
+        state_term: Term<'a>,
         share_mode: ShareMode,
     ) -> Result<Result<ReadValidatedDoc, String>, Unanswered> {
-        self.charge_read(state.len())?;
+        let state = self.read_str(state_term)?;
         let read = match self.read_doc(schema, doc_term, share_mode)? {
             Ok(read) => read,
             Err(err) => return Ok(Err(err)),
@@ -256,15 +328,11 @@ impl<'a> BudgetedEnv<'a> {
             Ok(ids) => ids,
             Err(err) => return Ok(Err(err.to_string())),
         };
+        self.charge_read(id_list.run_count().saturating_mul(TOMBSTONE_WEIGHT_PER_RUN))?;
         let vdoc = match ValidatedDoc::new(schema, read.doc, id_list) {
             Ok(vdoc) => vdoc,
             Err(err) => return Ok(Err(err.to_string())),
         };
-        self.charge_read(
-            vdoc.id_list()
-                .run_count()
-                .saturating_mul(TOMBSTONE_WEIGHT_PER_RUN),
-        )?;
         Ok(Ok(ReadValidatedDoc {
             doc: vdoc,
             source: read.source,
@@ -294,7 +362,7 @@ impl<'a> BudgetedEnv<'a> {
             DocEncoding::Term => {
                 if let Some((before_doc, before_term, base)) = before {
                     let change = Change::whole(doc.clone());
-                    match share::json(
+                    match share::json_with_left(
                         self.env,
                         &change,
                         Some(before_doc.view()),
@@ -302,7 +370,12 @@ impl<'a> BudgetedEnv<'a> {
                         base,
                         self.write_left,
                     ) {
-                        Ok(term) => Ok(term),
+                        Ok((term, left)) => {
+                            if self.bounded {
+                                self.write_left = left;
+                            }
+                            Ok(term)
+                        }
                         Err(share::TooBig) => Err(Unanswered::Dirty),
                     }
                 } else {

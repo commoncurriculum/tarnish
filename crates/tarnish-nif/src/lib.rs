@@ -122,7 +122,8 @@ pub fn load(_env: Env, info: Term, conversions: Option<&'static dyn Conversions>
     };
     if BATCH_POOL.get().is_none() {
         let batch_threads = (threads / 2).max(1);
-        let Ok(pool) = try_build_batch_pool(batch_threads) else {
+        let Ok(pool) = try_build_batch_pool(batch_threads).or_else(|_| try_build_batch_pool(1))
+        else {
             return false;
         };
         let _ = BATCH_POOL.set(pool);

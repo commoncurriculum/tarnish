@@ -28,8 +28,8 @@ pub use object_id::{generate_object_id, is_object_id};
 pub use policy::ArticulatedPolicy;
 pub use replay::{
     AnchorPolicy, ApplyOptions, ApplyResult, Direction, ExpectedAttr, MatchCheck, ReplaceKind,
-    ReplaceRange, TargetRun, TargetsPolicy, Update, UpdateKind, apply_typed_updates_atomic,
-    apply_updates_atomic,
+    ReplaceRange, TargetRun, TargetsPolicy, Update, UpdateKind, ValidatedApplyResult,
+    apply_typed_updates_atomic, apply_updates_atomic,
 };
 pub use validated::ValidatedDoc;
 pub use xml::{XmlOptions, to_xml};

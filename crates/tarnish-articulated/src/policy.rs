@@ -27,7 +27,7 @@ impl ArticulatedPolicy {
         let Some(obj) = spec.as_object() else {
             return Ok(Self::default());
         };
-        let xml_opts = XmlOptions::from_json(obj.get("managedBlockAttrs"));
+        let xml_opts = XmlOptions::try_from_json(obj.get("managedBlockAttrs"))?;
         let attr_schemas = AttrSchemas::from_json(obj.get("attrSchemas"))?;
         let new_block_id_types = match obj.get("newBlockIdTypes") {
             None => Box::new([]) as Box<[String]>,

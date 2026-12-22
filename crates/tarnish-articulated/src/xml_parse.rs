@@ -17,6 +17,7 @@ use crate::xml::XmlOptions;
 pub(crate) enum IdAttr {
     Keep,
     Skip,
+    Forbid,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +83,9 @@ struct OpenElement {
     children: Vec<XmlNode>,
 }
 
+/// Hard cap on XML element nesting depth to prevent stack overflow during tree traversal/drop.
+const MAX_XML_DEPTH: usize = 256;
+
 pub fn parse_xml_fragment(input: &str) -> Result<Vec<XmlNode>> {
     let mut reader = Reader::from_str(input);
     reader.config_mut().check_end_names = true;
@@ -92,6 +96,11 @@ pub fn parse_xml_fragment(input: &str) -> Result<Vec<XmlNode>> {
     loop {
         match reader.read_event() {
             Ok(Event::Start(start)) => {
+                if open_stack.len() >= MAX_XML_DEPTH {
+                    return Err(Error::Other(format!(
+                        "XML nesting depth exceeds maximum of {MAX_XML_DEPTH}"
+                    )));
+                }
                 let tag = std::str::from_utf8(start.name().as_ref())
                     .map_err(|err| Error::Other(format!("invalid UTF-8 in tag name: {err}")))?
                     .to_owned();
@@ -240,12 +249,22 @@ pub(crate) fn build_attrs_map(
     let mut map = json::Map::new();
     let mut seen_id = false;
     for (key, value) in entries {
-        if id_attr == IdAttr::Skip && key == "id" {
-            if seen_id {
-                return Err(Error::Other("duplicate attribute \"id\"".into()));
+        if key == "id" {
+            match id_attr {
+                IdAttr::Skip => {
+                    if seen_id {
+                        return Err(Error::Other("duplicate attribute \"id\"".into()));
+                    }
+                    seen_id = true;
+                    continue;
+                }
+                IdAttr::Forbid => {
+                    return Err(Error::Other(format!(
+                        "<{type_name}> attribute \"id\" is reserved and cannot be edited directly"
+                    )));
+                }
+                IdAttr::Keep => {}
             }
-            seen_id = true;
-            continue;
         }
         if let Some((node_name, xml_opts)) = managed_block_node
             && xml_opts.is_managed(node_name, key)
@@ -290,61 +309,72 @@ pub(crate) fn parse_inline_nodes(
 }
 
 /// Build inline ProseMirror nodes from already-parsed XML children, optionally trimming leading
-/// and trailing whitespace across edge text nodes.
+/// and trailing whitespace across edge text nodes without cloning the child AST.
 pub(crate) fn collect_inline_from_xml(
     schema: &Schema,
     nodes: &[XmlNode],
     trim: TrimMode,
     ctx: ParseContext<'_>,
 ) -> Result<Vec<Node<'static>>> {
-    let trimmed_storage: Vec<XmlNode>;
-    let slice = if trim == TrimMode::Trim {
-        trimmed_storage = trim_edge_xml_whitespace(nodes);
-        trimmed_storage.as_slice()
-    } else {
-        nodes
-    };
-    let mut out = Vec::with_capacity(slice.len());
-    let mut active_marks = Vec::new();
-    collect_inline(schema, slice, &mut active_marks, ctx, &mut out)?;
-    Ok(out)
-}
+    let mut start = 0;
+    let mut end = nodes.len();
+    let mut lead_text: Option<&str> = None;
+    let mut trail_text: Option<&str> = None;
 
-fn trim_edge_xml_whitespace(nodes: &[XmlNode]) -> Vec<XmlNode> {
-    let mut out: Vec<XmlNode> = nodes.to_vec();
-    while let Some(first) = out.first_mut() {
-        match first {
-            XmlNode::Text(text) => {
-                let trimmed = text.trim_start();
-                if trimmed.is_empty() {
-                    out.remove(0);
-                } else {
-                    if trimmed.len() != text.len() {
-                        *text = trimmed.to_owned();
+    if trim == TrimMode::Trim {
+        while start < end {
+            match &nodes[start] {
+                XmlNode::Text(text) => {
+                    let trimmed = text.trim_start();
+                    if trimmed.is_empty() {
+                        start += 1;
+                    } else {
+                        if trimmed.len() != text.len() {
+                            lead_text = Some(trimmed);
+                            start += 1;
+                        }
+                        break;
                     }
-                    break;
+                }
+                XmlNode::Element { .. } => break,
+            }
+        }
+        if start == end {
+            if let Some(lead) = lead_text {
+                let trimmed = lead.trim_end();
+                lead_text = (!trimmed.is_empty()).then_some(trimmed);
+            }
+        } else {
+            while end > start {
+                match &nodes[end - 1] {
+                    XmlNode::Text(text) => {
+                        let trimmed = text.trim_end();
+                        if trimmed.is_empty() {
+                            end -= 1;
+                        } else {
+                            if trimmed.len() != text.len() {
+                                trail_text = Some(trimmed);
+                                end -= 1;
+                            }
+                            break;
+                        }
+                    }
+                    XmlNode::Element { .. } => break,
                 }
             }
-            XmlNode::Element { .. } => break,
         }
     }
-    while let Some(last) = out.last_mut() {
-        match last {
-            XmlNode::Text(text) => {
-                let trimmed = text.trim_end();
-                if trimmed.is_empty() {
-                    out.pop();
-                } else {
-                    if trimmed.len() != text.len() {
-                        *text = trimmed.to_owned();
-                    }
-                    break;
-                }
-            }
-            XmlNode::Element { .. } => break,
-        }
+
+    let mut out = Vec::with_capacity(end.saturating_sub(start) + 2);
+    let mut active_marks = Vec::new();
+    if let Some(text) = lead_text {
+        out.push(schema.text(text, &active_marks)?);
     }
-    out
+    collect_inline(schema, &nodes[start..end], &mut active_marks, ctx, &mut out)?;
+    if let Some(text) = trail_text {
+        out.push(schema.text(text, &active_marks)?);
+    }
+    Ok(out)
 }
 
 fn collect_inline(

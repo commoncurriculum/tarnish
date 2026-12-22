@@ -140,12 +140,13 @@ struct ListItem {
 }
 
 /// Arena of joined/nested flat-list trees matching `JoinListDOMSerializer`'s exact `lastLists`
-/// algorithm (including non-contiguous indent jumps such as `0 -> 2 -> 0`), stored in a sparse
-/// map so arbitrarily large `indent` values allocate `O(items)` memory rather than `O(indent)`.
+/// algorithm (including non-contiguous indent jumps such as `0 -> 2 -> 0`), stored as a sparse
+/// strictly-ascending `(indent, block_id)` stack so arbitrarily large `indent` values use `O(items)`
+/// memory and trimming deeper levels is `O(removed)` (amortized `O(1)`).
 pub(crate) struct FlatListJoiner {
     blocks: Vec<ListBlock>,
     roots: Vec<usize>,
-    last_lists: FxHashMap<usize, usize>,
+    last_lists: Vec<(usize, usize)>,
 }
 
 impl FlatListJoiner {
@@ -153,12 +154,29 @@ impl FlatListJoiner {
         Self {
             blocks: Vec::new(),
             roots: Vec::new(),
-            last_lists: FxHashMap::default(),
+            last_lists: Vec::new(),
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.roots.is_empty()
+    }
+
+    fn get_list(&self, indent: usize) -> Option<usize> {
+        self.last_lists
+            .binary_search_by_key(&indent, |&(level, _)| level)
+            .ok()
+            .map(|idx| self.last_lists[idx].1)
+    }
+
+    fn trim_above(&mut self, max_level: usize) {
+        while self
+            .last_lists
+            .last()
+            .is_some_and(|&(level, _)| level > max_level)
+        {
+            self.last_lists.pop();
+        }
     }
 
     pub(crate) fn push_item(
@@ -192,14 +210,12 @@ impl FlatListJoiner {
 
         let node_name = node.node_type().name();
         let existing_same = self
-            .last_lists
-            .get(&indent)
-            .copied()
+            .get_list(indent)
             .filter(|&id| self.blocks[id].node_name == node_name);
 
         if let Some(list_id) = existing_same {
             self.blocks[list_id].items.push(item);
-            self.last_lists.retain(|&level, _| level <= indent);
+            self.trim_above(indent);
             return Ok(());
         }
 
@@ -213,7 +229,7 @@ impl FlatListJoiner {
         });
 
         if indent > 0
-            && let Some(&parent_list_id) = self.last_lists.get(&(indent - 1))
+            && let Some(parent_list_id) = self.get_list(indent - 1)
             && let Some(parent_item) = self.blocks[parent_list_id].items.last_mut()
         {
             parent_item.nested.push(new_list_id);
@@ -221,17 +237,21 @@ impl FlatListJoiner {
             self.roots.push(new_list_id);
         }
 
-        self.last_lists.retain(|&level, _| level < indent);
-        self.last_lists.insert(indent, new_list_id);
+        while self
+            .last_lists
+            .last()
+            .is_some_and(|&(level, _)| level >= indent)
+        {
+            self.last_lists.pop();
+        }
+        self.last_lists.push((indent, new_list_id));
         Ok(())
     }
 
-    pub(crate) fn flush_into(&mut self, out: &mut String) -> Result<()> {
-        let mut writer = HtmlWriter::new();
+    pub(crate) fn flush_into(&mut self, writer: &mut HtmlWriter) -> Result<()> {
         for &root_id in &self.roots {
-            self.write_block(root_id, &mut writer)?;
+            self.write_block(root_id, writer)?;
         }
-        out.push_str(&writer.finish());
         self.blocks.clear();
         self.roots.clear();
         self.last_lists.clear();

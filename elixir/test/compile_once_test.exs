@@ -695,4 +695,134 @@ defmodule Tarnish.CompileOnceTest do
 
     assert conflict =~ "duplicate" or conflict =~ "id"
   end
+
+  test "returns {:error, _} for malformed or targetless updates and supports booleanPresence/cssValid/style map" do
+    spec = %{
+      "schema" => %{
+        "nodes" => %{
+          "doc" => %{"content" => "card+"},
+          "card" => %{
+            "content" => "cardTitle paragraph+",
+            "attrs" => %{"isPublic" => %{"default" => false}}
+          },
+          "cardTitle" => %{
+            "content" => "inline*",
+            "attrs" => %{"color" => %{"default" => "red"}}
+          },
+          "paragraph" => %{"content" => "inline*"},
+          "text" => %{"group" => "inline"}
+        },
+        "marks" => %{
+          "highlight" => %{"attrs" => %{"color" => %{"default" => nil}}}
+        }
+      },
+      "toDOM" => %{
+        "nodes" => %{
+          "card" => [
+            "div",
+            %{"data-is-public" => %{"$attr" => "isPublic", "booleanPresence" => true}},
+            0
+          ],
+          "cardTitle" => [
+            "h3",
+            %{
+              "style" => %{
+                "$style" => %{
+                  "color" => %{
+                    "$attr" => "color",
+                    "map" => %{"red" => "#ff0000"}
+                  }
+                }
+              }
+            },
+            0
+          ],
+          "paragraph" => ["p", 0]
+        },
+        "marks" => %{
+          "highlight" => [
+            "mark",
+            %{
+              "data-color" => %{"$attr" => "color", "cssValid" => true},
+              "style" => %{"$style" => %{"background-color" => "color"}}
+            },
+            0
+          ]
+        }
+      },
+      "parseDOM" => %{"nodes" => %{}, "marks" => %{}}
+    }
+
+    engine = Tarnish.Html.compile!(spec)
+
+    doc = %{
+      "type" => "doc",
+      "content" => [
+        %{
+          "type" => "card",
+          "attrs" => %{"isPublic" => true},
+          "content" => [
+            %{
+              "type" => "cardTitle",
+              "attrs" => %{"color" => "red"},
+              "content" => [%{"type" => "text", "text" => "Title"}]
+            },
+            %{
+              "type" => "paragraph",
+              "content" => [
+                %{
+                  "type" => "text",
+                  "text" => "Bad",
+                  "marks" => [
+                    %{"type" => "highlight", "attrs" => %{"color" => "red; background:url(x)"}}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+
+    assert {:ok, html} = Tarnish.Html.to_html(engine, doc)
+    assert html =~ ~s(<div data-is-public="">)
+    assert html =~ ~s|<h3 style="color: rgb(255, 0, 0);">Title</h3>|
+    assert html =~ "<mark>Bad</mark>"
+
+    state =
+      Jason.encode!(%{
+        bunchIds: ["base.0"],
+        signedCounts: [14],
+        startCounterDeltas: [],
+        startCounterValues: []
+      })
+
+    # Malformed update returns {:error, _} (not conflict) on both single and batch
+    malformed = [%{"type" => "unknownOp"}]
+    assert {:error, _} = Tarnish.Articulated.apply_updates(engine, doc, state, malformed)
+
+    assert [{:error, _}] =
+             Tarnish.Articulated.apply_updates_batch(engine, [{doc, state, malformed}])
+
+    # Missing target/expected returns {:error, "updates require original targets and values"}
+    targetless = [
+      %{
+        "type" => "nodeAttr",
+        "elementId" => %{"bunchId" => "base.0", "counter" => 0},
+        "attr" => "isPublic",
+        "value" => false
+      }
+    ]
+
+    assert {:error, "updates require original targets and values"} =
+             Tarnish.Articulated.apply_updates(engine, doc, state, targetless)
+
+    assert [{:error, "updates require original targets and values"}] =
+             Tarnish.Articulated.apply_updates_batch(engine, [{doc, state, targetless}])
+
+    # Batch item limit enforced before decoding
+    assert_raise ArgumentError, fn ->
+      Tarnish.Articulated.to_xml_batch(engine, List.duplicate({doc, state}, 4_097))
+    end
+  end
 end

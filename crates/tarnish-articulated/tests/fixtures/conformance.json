@@ -3453,7 +3453,9 @@
             "bunchId": "base",
             "counter": 0
           },
-          "expected": null,
+          "expected": {
+            "value": null
+          },
           "attr": "color",
           "value": "blue"
         }
@@ -6135,7 +6137,9 @@
             "bunchId": "base",
             "counter": 0
           },
-          "expected": null,
+          "expected": {
+            "value": null
+          },
           "attr": "color",
           "value": "gold"
         },

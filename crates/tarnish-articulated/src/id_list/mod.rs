@@ -197,11 +197,17 @@ impl Run {
     }
 }
 
+/// Minimum run count before building the per-bunch binary-search index.
+const BUNCH_INDEX_THRESHOLD: usize = 32;
+
+type BunchIndex = FxHashMap<Arc<str>, Vec<(u64, u64, usize)>>;
+
 /// Decoded articulated `IdList` storing both present and deleted runs.
 #[derive(Clone, Debug, Default)]
 pub struct IdList {
     runs: Vec<Run>,
     len: usize,
+    bunch_index: Option<BunchIndex>,
 }
 
 impl IdList {
@@ -321,6 +327,7 @@ impl IdList {
                     present_end: present,
                 }],
                 len: present,
+                bunch_index: None,
             });
         }
 
@@ -334,6 +341,9 @@ impl IdList {
         let mut exception_index: usize = 0;
         let mut next_exception: Option<usize> = deltas.first().copied();
         let mut present_pos: usize = 0;
+
+        let mut interned: FxHashMap<&str, Arc<str>> = FxHashMap::default();
+        let mut seen_intervals: FxHashMap<Arc<str>, Vec<(u64, u64)>> = FxHashMap::default();
 
         for (index, (&bunch_id, &signed)) in bunch_ids.iter().zip(signed_counts.iter()).enumerate()
         {
@@ -377,8 +387,16 @@ impl IdList {
                         .checked_add(count)
                         .ok_or_else(|| Error::Range("IdList length overflow".into()))?;
                 }
+                let bunch_arc = interned
+                    .entry(bunch_id)
+                    .or_insert_with(|| Arc::from(bunch_id))
+                    .clone();
+                seen_intervals
+                    .entry(Arc::clone(&bunch_arc))
+                    .or_default()
+                    .push((start_counter, end_counter));
                 runs.push(Run {
-                    bunch_id: Arc::from(bunch_id),
+                    bunch_id: bunch_arc,
                     start_counter,
                     count,
                     is_deleted,
@@ -391,9 +409,25 @@ impl IdList {
             return Err(Error::Range("startCounterDelta out of bounds".into()));
         }
 
+        // Reject duplicate or overlapping ElementId intervals across present and tombstoned runs.
+        for (bunch_id, mut intervals) in seen_intervals {
+            if intervals.len() > 1 {
+                intervals.sort_unstable_by_key(|&(start, _)| start);
+                for pair in intervals.windows(2) {
+                    if pair[0].1 > pair[1].0 {
+                        return Err(Error::Range(format!(
+                            "overlapping ElementId range in bunch \"{bunch_id}\""
+                        )));
+                    }
+                }
+            }
+        }
+
+        let bunch_index = build_bunch_index(&runs);
         Ok(Self {
             runs,
             len: present_pos,
+            bunch_index,
         })
     }
 
@@ -524,31 +558,63 @@ impl IdList {
         Ok(ElementId::new(bunch_id, counter))
     }
 
+    fn find_run_index(&self, id: &ElementId) -> Option<(usize, usize)> {
+        if let Some(index) = &self.bunch_index {
+            let intervals = index.get(id.bunch_id.as_str())?;
+            let pos = intervals.partition_point(|&(start, _, _)| start <= id.counter);
+            let &(start, end, run_idx) = intervals.get(pos.checked_sub(1)?)?;
+            if id.counter < end {
+                let offset = usize::try_from(id.counter - start).ok()?;
+                return Some((run_idx, offset));
+            }
+            return None;
+        }
+        for (run_idx, run) in self.runs.iter().enumerate() {
+            if let Some(offset) = run.contains(id) {
+                return Some((run_idx, offset));
+            }
+        }
+        None
+    }
+
+    fn has_overlap(&self, bunch_id: &str, start_counter: u64, end_counter: u64) -> bool {
+        if let Some(index) = &self.bunch_index {
+            let Some(intervals) = index.get(bunch_id) else {
+                return false;
+            };
+            let pos = intervals.partition_point(|&(_, end, _)| end <= start_counter);
+            return intervals
+                .get(pos)
+                .is_some_and(|&(start, _, _)| start < end_counter);
+        }
+        self.runs.iter().any(|run| {
+            run.bunch_id.as_ref() == bunch_id
+                && run.start_counter < end_counter
+                && run.end_counter().is_some_and(|end| start_counter < end)
+        })
+    }
+
     /// Whether `id` is currently present (not deleted) in the list.
     #[must_use]
     pub fn has(&self, id: &ElementId) -> bool {
-        self.runs
-            .iter()
-            .any(|run| !run.is_deleted && run.contains(id).is_some())
+        self.find_run_index(id)
+            .is_some_and(|(run_idx, _)| !self.runs[run_idx].is_deleted)
     }
 
     /// Index of `id` in the present elements list, matching `articulated`'s `indexOf(id, bias)`.
     #[must_use]
     pub fn index_of(&self, id: &ElementId, bias: Bias) -> Option<isize> {
-        for run in &self.runs {
-            if let Some(offset) = run.contains(id) {
-                let run_present_start = run.present_end - run.present_count();
-                if !run.is_deleted {
-                    return Some((run_present_start + offset) as isize);
-                }
-                return match bias {
-                    Bias::None => None,
-                    Bias::Left => Some(run_present_start as isize - 1),
-                    Bias::Right => Some(run_present_start as isize),
-                };
-            }
+        let (run_idx, offset) = self.find_run_index(id)?;
+        let run = &self.runs[run_idx];
+        let run_present_start = run.present_end - run.present_count();
+        if !run.is_deleted {
+            return Some((run_present_start + offset) as isize);
         }
-        None
+        match bias {
+            Bias::None => None,
+            Bias::Left => Some(run_present_start as isize - 1),
+            Bias::Right => Some(run_present_start as isize),
+        }
     }
 
     /// Cursor index matching `articulated`'s `cursorIndex(cursor, bind)`.
@@ -711,11 +777,7 @@ impl IdList {
 
         // Reject duplicate ElementIds (present or tombstoned) so forged updates cannot corrupt
         // the IdList or alias an existing node to bypass changed-only AttrSchemas checks.
-        if self.runs.iter().any(|run| {
-            run.bunch_id.as_ref() == new_id.bunch_id
-                && run.start_counter < end_counter
-                && run.end_counter().is_some_and(|end| new_id.counter < end)
-        }) {
+        if self.has_overlap(&new_id.bunch_id, new_id.counter, end_counter) {
             return Err(Error::Range(format!(
                 "duplicate ElementId {new_id} already exists in IdList"
             )));
@@ -736,49 +798,47 @@ impl IdList {
             self.rebuild_index();
             return Ok(());
         };
-        for index in 0..self.runs.len() {
-            if let Some(offset) = self.runs[index].contains(relative) {
-                match side {
-                    InsertSide::After => {
-                        let run = &self.runs[index];
-                        if offset + 1 == run.count {
-                            self.runs.insert(index + 1, new_run);
-                        } else {
-                            let right_count = run.count - (offset + 1);
-                            let right = Run {
-                                bunch_id: Arc::clone(&run.bunch_id),
-                                start_counter: run.start_counter + (offset + 1) as u64,
-                                count: right_count,
-                                is_deleted: run.is_deleted,
-                                present_end: 0,
-                            };
-                            self.runs[index].count = offset + 1;
-                            self.runs.insert(index + 1, right);
-                            self.runs.insert(index + 1, new_run);
-                        }
-                    }
-                    InsertSide::Before => {
-                        if offset == 0 {
-                            self.runs.insert(index, new_run);
-                        } else {
-                            let run = &self.runs[index];
-                            let right_count = run.count - offset;
-                            let right = Run {
-                                bunch_id: Arc::clone(&run.bunch_id),
-                                start_counter: run.start_counter + offset as u64,
-                                count: right_count,
-                                is_deleted: run.is_deleted,
-                                present_end: 0,
-                            };
-                            self.runs[index].count = offset;
-                            self.runs.insert(index + 1, right);
-                            self.runs.insert(index + 1, new_run);
-                        }
+        if let Some((index, offset)) = self.find_run_index(relative) {
+            match side {
+                InsertSide::After => {
+                    let run = &self.runs[index];
+                    if offset + 1 == run.count {
+                        self.runs.insert(index + 1, new_run);
+                    } else {
+                        let right_count = run.count - (offset + 1);
+                        let right = Run {
+                            bunch_id: Arc::clone(&run.bunch_id),
+                            start_counter: run.start_counter + (offset + 1) as u64,
+                            count: right_count,
+                            is_deleted: run.is_deleted,
+                            present_end: 0,
+                        };
+                        self.runs[index].count = offset + 1;
+                        self.runs.insert(index + 1, right);
+                        self.runs.insert(index + 1, new_run);
                     }
                 }
-                self.rebuild_index();
-                return Ok(());
+                InsertSide::Before => {
+                    if offset == 0 {
+                        self.runs.insert(index, new_run);
+                    } else {
+                        let run = &self.runs[index];
+                        let right_count = run.count - offset;
+                        let right = Run {
+                            bunch_id: Arc::clone(&run.bunch_id),
+                            start_counter: run.start_counter + offset as u64,
+                            count: right_count,
+                            is_deleted: run.is_deleted,
+                            present_end: 0,
+                        };
+                        self.runs[index].count = offset;
+                        self.runs.insert(index + 1, right);
+                        self.runs.insert(index + 1, new_run);
+                    }
+                }
             }
+            self.rebuild_index();
+            return Ok(());
         }
         let op = match side {
             InsertSide::After => "insert_after",
@@ -797,7 +857,28 @@ impl IdList {
         }
         self.runs = merged;
         self.len = present_pos;
+        self.bunch_index = build_bunch_index(&self.runs);
     }
+}
+
+fn build_bunch_index(runs: &[Run]) -> Option<BunchIndex> {
+    if runs.len() <= BUNCH_INDEX_THRESHOLD {
+        return None;
+    }
+    let mut map: BunchIndex = FxHashMap::default();
+    for (run_idx, run) in runs.iter().enumerate() {
+        if let Some(end) = run.end_counter() {
+            map.entry(Arc::clone(&run.bunch_id)).or_default().push((
+                run.start_counter,
+                end,
+                run_idx,
+            ));
+        }
+    }
+    for intervals in map.values_mut() {
+        intervals.sort_unstable_by_key(|&(start, _, _)| start);
+    }
+    Some(map)
 }
 
 fn push_coalesced(merged: &mut Vec<Run>, mut run: Run, present_pos: &mut usize) {

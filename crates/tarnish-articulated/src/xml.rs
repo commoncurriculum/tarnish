@@ -52,25 +52,50 @@ impl From<HashMap<String, Vec<String>>> for XmlOptions {
 }
 
 impl XmlOptions {
-    /// Parse a `managedBlockAttrs` JSON map (`{ "nodeType": ["attr1", ...] }`).
+    /// Parse a `managedBlockAttrs` JSON map (`{ "nodeType": ["attr1", ...] }`), failing closed on
+    /// mistyped values so managed-attribute enforcement cannot be silently disabled.
+    pub fn try_from_json(val: Option<&Value>) -> Result<Self> {
+        let mut managed_block_attrs = HashMap::new();
+        let Some(val) = val else {
+            return Ok(Self {
+                managed_block_attrs,
+            });
+        };
+        if val.is_null() {
+            return Ok(Self {
+                managed_block_attrs,
+            });
+        }
+        let map = val
+            .as_object()
+            .ok_or_else(|| Error::Type("managedBlockAttrs must be an object".into()))?;
+        for (node_name, list) in map {
+            let arr = list.as_array().ok_or_else(|| {
+                Error::Type(format!(
+                    "managedBlockAttrs.{node_name} must be an array of strings"
+                ))
+            })?;
+            let mut attrs = Vec::with_capacity(arr.len());
+            for item in arr {
+                let name = item.as_str().ok_or_else(|| {
+                    Error::Type(format!(
+                        "managedBlockAttrs.{node_name} entries must be strings"
+                    ))
+                })?;
+                attrs.push(name.to_owned());
+            }
+            managed_block_attrs.insert(node_name.to_string(), attrs);
+        }
+        Ok(Self {
+            managed_block_attrs,
+        })
+    }
+
+    /// Parse a `managedBlockAttrs` JSON map (`{ "nodeType": ["attr1", ...] }`), ignoring mistyped
+    /// entries. Prefer [`Self::try_from_json`] for untrusted or policy-bearing specifications.
     #[must_use]
     pub fn from_json(val: Option<&Value>) -> Self {
-        let mut managed_block_attrs = HashMap::new();
-        if let Some(map) = val.and_then(Value::as_object) {
-            for (node_name, list) in map {
-                if let Some(arr) = list.as_array() {
-                    let attrs: Vec<String> = arr
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect();
-                    managed_block_attrs.insert(node_name.to_string(), attrs);
-                }
-            }
-        }
-        Self {
-            managed_block_attrs,
-        }
+        Self::try_from_json(val).unwrap_or_default()
     }
 
     /// Return the managed attribute names configured for `node_name`.

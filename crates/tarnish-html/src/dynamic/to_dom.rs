@@ -113,6 +113,10 @@ impl TagTemplate {
 #[derive(Clone)]
 enum StyleSource {
     Attr(Box<str>),
+    AttrMap {
+        attr: Box<str>,
+        map: FxHashMap<Box<str>, CssValue>,
+    },
     Literal(CssValue),
 }
 
@@ -138,6 +142,7 @@ enum NullPolicy {
 enum AttrFormat {
     Raw,
     Json,
+    BooleanPresence,
     ClampEnum(EnumClamp),
 }
 
@@ -146,6 +151,7 @@ struct OmitRules {
     default_value: Option<Value>,
     when_falsy: bool,
     when_empty: bool,
+    css_valid: bool,
 }
 
 #[derive(Clone)]
@@ -230,6 +236,12 @@ impl AttrTemplate {
                 if omit.when_empty && matches!(&val, Value::String(s) if s.is_empty()) {
                     return Ok(());
                 }
+                if omit.css_valid {
+                    let text = value_to_display_string(&val);
+                    if CssValue::try_parse(&text).is_none() {
+                        return Ok(());
+                    }
+                }
                 if let Some(default) = &omit.default_value
                     && val == *default
                 {
@@ -242,6 +254,14 @@ impl AttrTemplate {
                             Cow::Owned(name.as_str().to_owned()),
                             AttrValue::from(encoded),
                         );
+                    }
+                    AttrFormat::BooleanPresence => {
+                        if value_is_truthy(&val) {
+                            out.set(
+                                Cow::Owned(name.as_str().to_owned()),
+                                AttrValue::from(String::new()),
+                            );
+                        }
                     }
                     AttrFormat::Raw => {
                         out.set(Cow::Owned(name.as_str().to_owned()), AttrValue::Owned(val));
@@ -265,14 +285,28 @@ impl AttrTemplate {
                                 }
                             }
                         }
+                        StyleSource::AttrMap { attr, map } => {
+                            if let Some(val) = resolve_attr_path(attrs, attr)
+                                && !val.is_null()
+                            {
+                                let key = value_to_display_string(&val);
+                                if let Some(mapped) = map.get(key.as_str()) {
+                                    has_dynamic_value = true;
+                                    parts.push((entry.property.as_str(), mapped.clone()));
+                                }
+                            }
+                        }
                         StyleSource::Literal(lit) => {
                             parts.push((entry.property.as_str(), lit.clone()));
                         }
                     }
                 }
-                let has_any_dynamic_spec = entries
-                    .iter()
-                    .any(|entry| matches!(entry.source, StyleSource::Attr(_)));
+                let has_any_dynamic_spec = entries.iter().any(|entry| {
+                    matches!(
+                        entry.source,
+                        StyleSource::Attr(_) | StyleSource::AttrMap { .. }
+                    )
+                });
                 if (!has_any_dynamic_spec || has_dynamic_value) && !parts.is_empty() {
                     let mut css = String::new();
                     for (prop, val) in parts {
@@ -622,6 +656,12 @@ fn compile_attr_template(raw_name: &str, value: &Value) -> Result<AttrTemplate> 
                 })
             } else if obj.get("json").and_then(Value::as_bool).unwrap_or(false) {
                 AttrFormat::Json
+            } else if obj
+                .get("booleanPresence")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                AttrFormat::BooleanPresence
             } else {
                 AttrFormat::Raw
             };
@@ -651,6 +691,10 @@ fn compile_attr_template(raw_name: &str, value: &Value) -> Result<AttrTemplate> 
                         .get("omitEmpty")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
+                    css_valid: obj
+                        .get("cssValid")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 },
             });
         }
@@ -660,15 +704,34 @@ fn compile_attr_template(raw_name: &str, value: &Value) -> Result<AttrTemplate> 
                 let property = CssPropName::parse(prop.as_str())?;
                 let source = if let Some(attr_name) = entry_val.as_str() {
                     StyleSource::Attr(attr_name.into())
-                } else if let Some(lit) = entry_val
-                    .as_object()
-                    .and_then(|o| o.get("$lit"))
-                    .and_then(Value::as_str)
-                {
-                    StyleSource::Literal(CssValue::parse(lit)?)
+                } else if let Some(entry_obj) = entry_val.as_object() {
+                    if let Some(lit) = entry_obj.get("$lit").and_then(Value::as_str) {
+                        StyleSource::Literal(CssValue::parse(lit)?)
+                    } else if let (Some(attr_name), Some(map_obj)) = (
+                        entry_obj.get("$attr").and_then(Value::as_str),
+                        entry_obj.get("map").and_then(Value::as_object),
+                    ) {
+                        let mut map =
+                            FxHashMap::with_capacity_and_hasher(map_obj.len(), Default::default());
+                        for (k, v) in map_obj {
+                            let css_str = v.as_str().ok_or_else(|| {
+                                Error::Type("$style map values must be CSS strings".into())
+                            })?;
+                            map.insert(k.as_str().into(), CssValue::parse(css_str)?);
+                        }
+                        StyleSource::AttrMap {
+                            attr: attr_name.into(),
+                            map,
+                        }
+                    } else {
+                        return Err(Error::Type(
+                            "$style entries must map CSS property to an attribute name, {$lit}, or {$attr, map}"
+                                .into(),
+                        ));
+                    }
                 } else {
                     return Err(Error::Type(
-                        "$style entries must map CSS property to an attribute name or {$lit}"
+                        "$style entries must map CSS property to an attribute name, {$lit}, or {$attr, map}"
                             .into(),
                     ));
                 };
@@ -696,14 +759,16 @@ fn compile_attr_template(raw_name: &str, value: &Value) -> Result<AttrTemplate> 
 }
 
 pub(crate) type NodeTemplates = FxHashMap<String, Arc<SpecTemplate>>;
+pub(crate) type MarkTemplates = FxHashMap<String, Arc<SpecTemplate>>;
 
 pub(crate) fn compile_serializer(
     schema: &Schema,
     to_dom_val: Option<&Value>,
-) -> Result<(DomSerializer<HtmlNode>, NodeTemplates)> {
+) -> Result<(DomSerializer<HtmlNode>, NodeTemplates, MarkTemplates)> {
     let mut nodes: HashMap<String, NodeToDom<HtmlNode>> = HashMap::new();
     let mut marks: HashMap<String, MarkToDom<HtmlNode>> = HashMap::new();
-    let mut node_templates: FxHashMap<String, Arc<SpecTemplate>> = FxHashMap::default();
+    let mut node_templates: NodeTemplates = FxHashMap::default();
+    let mut mark_templates: MarkTemplates = FxHashMap::default();
 
     if let Some(obj) = to_dom_val.and_then(Value::as_object) {
         if let Some(node_map) = obj.get("nodes").and_then(Value::as_object) {
@@ -730,6 +795,7 @@ pub(crate) fn compile_serializer(
                     )));
                 }
                 let template = Arc::new(SpecTemplate::compile(spec)?);
+                mark_templates.insert(name.to_string(), Arc::clone(&template));
                 let hook: MarkToDom<HtmlNode> = Arc::new(move |mark: &Mark<'_>, _inline: bool| {
                     let attrs = mark.attrs();
                     template.render(&attrs)
@@ -739,5 +805,9 @@ pub(crate) fn compile_serializer(
         }
     }
 
-    Ok((DomSerializer::new(nodes, marks), node_templates))
+    Ok((
+        DomSerializer::new(nodes, marks),
+        node_templates,
+        mark_templates,
+    ))
 }

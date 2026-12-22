@@ -354,7 +354,7 @@ fn enforces_managed_attrs_attr_schemas_and_adversarial_guards() {
     let forged_managed = vec![json::json!({
         "type": "nodeAttr",
         "elementId": { "bunchId": "base.0", "counter": 0 },
-        "expected": false,
+        "expected": { "value": false },
         "attr": "isPublic",
         "value": true
     })];
@@ -443,11 +443,11 @@ fn node_attr_expected_absent_round_trips_and_detects_conflicts() {
         panic!("expected set indent to produce updates");
     };
     assert_eq!(updates.len(), 1);
-    assert_eq!(updates[0]["expectedAbsent"], json::json!(true));
+    assert_eq!(updates[0]["expected"], json::json!({}));
     assert!(
         updates[0]
             .as_object()
-            .is_some_and(|m| !m.contains_key("expected"))
+            .is_some_and(|m| !m.contains_key("expectedAbsent"))
     );
 
     let apply_opts = ApplyOptions::new()
@@ -456,7 +456,7 @@ fn node_attr_expected_absent_round_trips_and_detects_conflicts() {
     let ApplyResult::Ok { doc: after, .. } =
         apply_updates_atomic(&updates, &doc, &ids, &apply_opts)
     else {
-        panic!("expected expectedAbsent update to apply cleanly");
+        panic!("expected boxed empty expected update to apply cleanly");
     };
     assert_eq!(
         after
@@ -466,7 +466,7 @@ fn node_attr_expected_absent_round_trips_and_detects_conflicts() {
         Some(json::json!(2))
     );
 
-    // Replaying the same expectedAbsent update against the already-indented doc must conflict.
+    // Replaying the same boxed-empty expected update against the already-indented doc must conflict.
     match apply_updates_atomic(&updates, &after, &ids, &apply_opts) {
         ApplyResult::Conflict { reason } => {
             assert!(
@@ -477,7 +477,7 @@ fn node_attr_expected_absent_round_trips_and_detects_conflicts() {
         other => panic!("expected Conflict, got: {other:?}"),
     }
 
-    // Omitting both expected and expectedAbsent must conflict under TargetsPolicy::Required.
+    // Omitting expected must conflict under TargetsPolicy::Required.
     let omitted = vec![json::json!({
         "type": "nodeAttr",
         "elementId": { "bunchId": "base.0", "counter": 0 },
@@ -489,22 +489,211 @@ fn node_attr_expected_absent_round_trips_and_detects_conflicts() {
         ApplyResult::Conflict { .. }
     ));
 
-    // Providing both expected and expectedAbsent must conflict.
-    let conflicting = vec![json::json!({
-        "type": "nodeAttr",
-        "elementId": { "bunchId": "base.0", "counter": 0 },
-        "expected": 1,
-        "expectedAbsent": true,
-        "attr": "indent",
-        "value": 2
-    })];
-    match apply_updates_atomic(&conflicting, &doc, &ids, &apply_opts) {
-        ApplyResult::Conflict { reason } => {
-            assert!(
-                reason.contains("conflicting expected attribute: indent"),
-                "unexpected conflict reason: {reason}"
-            );
-        }
-        other => panic!("expected Conflict, got: {other:?}"),
+    // Unboxed expected values (e.g. number or null) must be rejected.
+    for unboxed in [json::json!(1), json::json!(null), json::json!("x")] {
+        let bad = vec![json::json!({
+            "type": "nodeAttr",
+            "elementId": { "bunchId": "base.0", "counter": 0 },
+            "expected": unboxed.clone(),
+            "attr": "indent",
+            "value": 2
+        })];
+        assert!(
+            matches!(
+                apply_updates_atomic(&bad, &doc, &ids, &apply_opts),
+                ApplyResult::Conflict { .. }
+            ),
+            "unboxed expected {unboxed} must be rejected"
+        );
     }
+}
+
+#[test]
+fn rejects_excessive_xml_nesting_depth_and_overlapping_id_list_runs() {
+    let schema = test_schema();
+    let (doc, ids) = sample_doc(&schema);
+
+    let mut deep_xml = String::new();
+    for _ in 0..260 {
+        deep_xml.push_str("<strong>");
+    }
+    deep_xml.push('x');
+    for _ in 0..260 {
+        deep_xml.push_str("</strong>");
+    }
+    let res = updates_from_edit(
+        &doc,
+        &ids,
+        &json::json!({
+            "op": "replace",
+            "in": "base.0:1",
+            "find": "Hello",
+            "content": deep_xml
+        }),
+        "d1",
+        &EditOptions::default(),
+    );
+    assert!(
+        matches!(res, EditResult::Refused { ref reason } if reason.contains("depth")),
+        "expected depth refusal, got: {res:?}"
+    );
+
+    let overlapping = json::json!({
+        "bunchIds": ["b", "b"],
+        "signedCounts": [10, 5],
+        "startCounterDeltas": [0, -6],
+        "startCounterValues": []
+    });
+    assert!(
+        IdList::from_compact_value(&overlapping).is_err(),
+        "overlapping IdList runs must be rejected"
+    );
+}
+
+#[test]
+fn enforces_op_set_leaf_retype_id_reservation_and_managed_attr_guards() {
+    let spec = SchemaSpec::from_json(&json::json!({
+        "nodes": {
+            "doc": { "content": "section+", "attrs": { "locked": { "default": false } } },
+            "section": {
+                "content": "block+",
+                "attrs": { "id": { "default": "" }, "title": { "default": "" } }
+            },
+            "dividerA": { "group": "block", "atom": true, "marks": "_" },
+            "dividerB": { "group": "block", "atom": true, "marks": "_" },
+            "paragraph": {
+                "group": "block",
+                "content": "inline*",
+                "marks": "_",
+                "attrs": { "id": { "default": null }, "secret": { "default": null } }
+            },
+            "callout": {
+                "group": "block",
+                "content": "inline*",
+                "marks": "_",
+                "attrs": { "secret": { "default": "safe" } }
+            },
+            "text": { "group": "inline" }
+        },
+        "marks": {
+            "strong": {}
+        }
+    }))
+    .expect("spec");
+    let schema = Schema::new(spec).expect("schema");
+    let doc = Node::from_json(
+        &schema,
+        &json::json!({
+            "type": "doc",
+            "content": [{
+                "type": "section",
+                "attrs": { "id": "507f1f77bcf86cd799439011", "title": "S" },
+                "content": [
+                    { "type": "dividerA" },
+                    { "type": "paragraph", "content": [{ "type": "text", "text": "hi" }] }
+                ]
+            }]
+        }),
+    )
+    .expect("doc");
+    let ids = IdList::from_compact_value(&json::json!({
+        "bunchIds": ["base.0"],
+        "signedCounts": [doc.content().size()],
+        "startCounterDeltas": [],
+        "startCounterValues": []
+    }))
+    .expect("ids");
+
+    // 1. op_set leaf block retype (node_size == 1) works cleanly.
+    let EditResult::Ok { updates, .. } = updates_from_edit(
+        &doc,
+        &ids,
+        &json::json!({ "op": "set", "ids": ["base.0:1"], "type": "dividerB" }),
+        "leaf1",
+        &EditOptions::default(),
+    ) else {
+        panic!("leaf block retype should succeed");
+    };
+    let ApplyResult::Ok { doc: after, .. } = apply_updates_atomic(
+        &updates,
+        &doc,
+        &ids,
+        &ApplyOptions::new()
+            .with_anchor(AnchorPolicy::Required)
+            .with_targets(TargetsPolicy::Required),
+    ) else {
+        panic!("leaf block retype updates should apply");
+    };
+    assert_eq!(
+        after
+            .node_at(1)
+            .expect("node_at")
+            .map(|n| n.node_type().name().to_owned()),
+        Some("dividerB".to_owned())
+    );
+
+    // 2. op_set refuses mutating block `id` even if not listed in managedBlockAttrs,
+    //    and refuses retyping into inline or top node types.
+    for bad_edit in [
+        json::json!({
+            "op": "set",
+            "ids": ["base.0:2"],
+            "attrs": [{ "name": "id", "value": "forged" }]
+        }),
+        json::json!({ "op": "set", "ids": ["base.0:2"], "type": "text" }),
+        json::json!({ "op": "set", "ids": ["base.0:2"], "type": "doc" }),
+    ] {
+        assert!(
+            matches!(
+                updates_from_edit(&doc, &ids, &bad_edit, "bad", &EditOptions::default()),
+                EditResult::Refused { .. }
+            ),
+            "expected refusal for {bad_edit}"
+        );
+    }
+
+    // 3. Replay refuses retyping paragraph -> callout with a managed `callout.secret` override,
+    //    and refuses docAttr mutating a managed doc attribute.
+    let xml_opts = XmlOptions::try_from_json(Some(&json::json!({
+        "doc": ["locked"],
+        "callout": ["secret"]
+    })))
+    .expect("valid xml_opts");
+    let apply_opts = ApplyOptions::new()
+        .with_anchor(AnchorPolicy::Required)
+        .with_targets(TargetsPolicy::Required)
+        .with_xml_opts(&xml_opts);
+
+    let retype_bypass = vec![json::json!({
+        "type": "retype",
+        "elementId": { "bunchId": "base.0", "counter": 2 },
+        "oldType": "paragraph",
+        "newType": "callout",
+        "attrs": { "secret": "pwned" }
+    })];
+    assert!(
+        matches!(
+            apply_updates_atomic(&retype_bypass, &doc, &ids, &apply_opts),
+            ApplyResult::Conflict { .. }
+        ),
+        "retype from unmanaged attr to managed attr must conflict"
+    );
+
+    let doc_attr_bypass = vec![json::json!({
+        "type": "docAttr",
+        "attr": "locked",
+        "value": true
+    })];
+    assert!(
+        matches!(
+            apply_updates_atomic(&doc_attr_bypass, &doc, &ids, &apply_opts),
+            ApplyResult::Conflict { .. }
+        ),
+        "docAttr mutating managed doc attr must conflict"
+    );
+
+    // 4. XmlOptions::try_from_json fails closed on malformed input.
+    assert!(XmlOptions::try_from_json(Some(&json::json!("bad"))).is_err());
+    assert!(XmlOptions::try_from_json(Some(&json::json!({ "section": "not-array" }))).is_err());
+    assert!(XmlOptions::try_from_json(Some(&json::json!({ "section": [123] }))).is_err());
 }

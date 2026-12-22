@@ -9,7 +9,10 @@ use tarnish::{Error, Node, Result, Schema};
 
 use crate::edit::{EditOp, EditOptions, EditResult, updates_from_edit_op};
 use crate::id_list::IdList;
-use crate::replay::{ApplyOptions, ApplyResult, Update, apply_typed_updates_atomic};
+use crate::replay::{
+    ApplyOptions, ApplyResult, Update, ValidatedApplyResult, apply_typed_updates_atomic,
+    apply_validated_updates,
+};
 use crate::xml::{self, XmlOptions};
 
 /// A ProseMirror document paired with an [`IdList`] whose invariants have been verified at
@@ -39,6 +42,10 @@ impl<'a> ValidatedDoc<'a> {
             )));
         }
         Ok(Self { doc, id_list })
+    }
+
+    pub(crate) fn from_checked(doc: Node<'a>, id_list: IdList) -> Self {
+        Self { doc, id_list }
     }
 
     #[must_use]
@@ -91,5 +98,16 @@ impl<'a> ValidatedDoc<'a> {
     #[must_use]
     pub fn apply_updates(&self, updates: &[Update], opts: &ApplyOptions<'_>) -> ApplyResult<'a> {
         apply_typed_updates_atomic(updates, &self.doc, &self.id_list, opts)
+    }
+
+    /// Atomically replay parsed [`Update`]s onto this validated document, returning the
+    /// already-checked [`ValidatedDoc`] directly without repeating `doc.check()`.
+    #[must_use]
+    pub fn apply_updates_validated(
+        &self,
+        updates: &[Update],
+        opts: &ApplyOptions<'_>,
+    ) -> ValidatedApplyResult<'a> {
+        apply_validated_updates(updates, self, opts)
     }
 }

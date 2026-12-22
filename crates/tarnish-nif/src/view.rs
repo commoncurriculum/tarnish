@@ -36,26 +36,37 @@ pub(crate) fn read<'a, T>(
     weight: usize,
     read: impl FnOnce(Json<'a, '_>) -> T,
 ) -> Result<T, Unread> {
-    let reading = Reading::new(term, weight, ShareTracking::Track);
-    let read = read(Json {
-        term,
-        reading: &reading,
-    });
-    reading.outcome(read)
+    read_with_left(term, weight, read).map(|(value, _)| value)
 }
 
-/// Like [`read`], without tracking per-node `Open` frames for `share::json` write-back.
-pub(crate) fn read_untracked<'a, T>(
+/// Like [`read`], also returning the remaining read weight.
+pub(crate) fn read_with_left<'a, T>(
     term: Term<'a>,
     weight: usize,
     read: impl FnOnce(Json<'a, '_>) -> T,
-) -> Result<T, Unread> {
-    let reading = Reading::new(term, weight, ShareTracking::Untracked);
-    let read = read(Json {
+) -> Result<(T, usize), Unread> {
+    let reading = Reading::new(term, weight, ShareTracking::Track);
+    let value = read(Json {
         term,
         reading: &reading,
     });
-    reading.outcome(read)
+    let left = reading.left.get();
+    reading.outcome((value, left))
+}
+
+/// Like [`read_with_left`], without tracking per-node `Open` frames for `share::json` write-back.
+pub(crate) fn read_untracked_with_left<'a, T>(
+    term: Term<'a>,
+    weight: usize,
+    read: impl FnOnce(Json<'a, '_>) -> T,
+) -> Result<(T, usize), Unread> {
+    let reading = Reading::new(term, weight, ShareTracking::Untracked);
+    let value = read(Json {
+        term,
+        reading: &reading,
+    });
+    let left = reading.left.get();
+    reading.outcome((value, left))
 }
 
 /// [`read`], the term refused when any part of it isn't JSON, read or not, as Jason refuses to

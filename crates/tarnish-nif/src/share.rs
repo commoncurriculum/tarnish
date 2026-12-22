@@ -44,18 +44,31 @@ pub fn json<'a, 'v>(
     base: Base,
     limit: usize,
 ) -> Result<Term<'a>, TooBig> {
+    json_with_left(env, change, read, json, base, limit).map(|(term, _)| term)
+}
+
+/// Like [`json`], also returning the remaining write budget.
+pub fn json_with_left<'a, 'v>(
+    env: Env<'a>,
+    change: &'v Change<'_>,
+    read: Option<NodeRef<'v>>,
+    json: Term<'a>,
+    base: Base,
+    limit: usize,
+) -> Result<(Term<'a>, usize), TooBig> {
     let mut sharer = Sharer {
         writer: Writer::new(env),
         left: limit,
         base,
     };
     let read = read.map(|read| (read.id(), json));
-    sharer.path(
+    let term = sharer.path(
         change.top().view(),
         change.path(),
         change.bottom().view(),
         read,
-    )
+    )?;
+    Ok((term, sharer.left))
 }
 
 struct Sharer<'a, 'v> {
