@@ -183,18 +183,6 @@ impl Run {
     fn end_counter(&self) -> Option<u64> {
         self.start_counter.checked_add(self.count as u64)
     }
-
-    fn contains(&self, id: &ElementId) -> Option<usize> {
-        let end_counter = self.end_counter()?;
-        if self.bunch_id.as_ref() == id.bunch_id.as_str()
-            && id.counter >= self.start_counter
-            && id.counter < end_counter
-        {
-            usize::try_from(id.counter - self.start_counter).ok()
-        } else {
-            None
-        }
-    }
 }
 
 /// Minimum run count before building the per-bunch binary-search index.
@@ -343,7 +331,7 @@ impl IdList {
         let mut present_pos: usize = 0;
 
         let mut interned: FxHashMap<&str, Arc<str>> = FxHashMap::default();
-        let mut seen_intervals: FxHashMap<Arc<str>, Vec<(u64, u64)>> = FxHashMap::default();
+        let mut seen_intervals: BunchIndex = FxHashMap::default();
 
         for (index, (&bunch_id, &signed)) in bunch_ids.iter().zip(signed_counts.iter()).enumerate()
         {
@@ -391,10 +379,11 @@ impl IdList {
                     .entry(bunch_id)
                     .or_insert_with(|| Arc::from(bunch_id))
                     .clone();
+                let run_idx = runs.len();
                 seen_intervals
                     .entry(Arc::clone(&bunch_arc))
                     .or_default()
-                    .push((start_counter, end_counter));
+                    .push((start_counter, end_counter, run_idx));
                 runs.push(Run {
                     bunch_id: bunch_arc,
                     start_counter,
@@ -409,10 +398,11 @@ impl IdList {
             return Err(Error::Range("startCounterDelta out of bounds".into()));
         }
 
-        // Reject duplicate or overlapping ElementId intervals across present and tombstoned runs.
-        for (bunch_id, mut intervals) in seen_intervals {
+        // Reject duplicate or overlapping ElementId intervals across present and tombstoned runs,
+        // keeping the sorted map directly as `bunch_index` when above the index threshold.
+        for (bunch_id, intervals) in &mut seen_intervals {
             if intervals.len() > 1 {
-                intervals.sort_unstable_by_key(|&(start, _)| start);
+                intervals.sort_unstable_by_key(|&(start, _, _)| start);
                 for pair in intervals.windows(2) {
                     if pair[0].1 > pair[1].0 {
                         return Err(Error::Range(format!(
@@ -423,7 +413,7 @@ impl IdList {
             }
         }
 
-        let bunch_index = build_bunch_index(&runs);
+        let bunch_index = (runs.len() > BUNCH_INDEX_THRESHOLD).then_some(seen_intervals);
         Ok(Self {
             runs,
             len: present_pos,
@@ -559,18 +549,27 @@ impl IdList {
     }
 
     fn find_run_index(&self, id: &ElementId) -> Option<(usize, usize)> {
+        self.find_run_index_parts(&id.bunch_id, id.counter)
+    }
+
+    fn find_run_index_parts(&self, bunch_id: &str, counter: u64) -> Option<(usize, usize)> {
         if let Some(index) = &self.bunch_index {
-            let intervals = index.get(id.bunch_id.as_str())?;
-            let pos = intervals.partition_point(|&(start, _, _)| start <= id.counter);
+            let intervals = index.get(bunch_id)?;
+            let pos = intervals.partition_point(|&(start, _, _)| start <= counter);
             let &(start, end, run_idx) = intervals.get(pos.checked_sub(1)?)?;
-            if id.counter < end {
-                let offset = usize::try_from(id.counter - start).ok()?;
+            if counter < end {
+                let offset = usize::try_from(counter - start).ok()?;
                 return Some((run_idx, offset));
             }
             return None;
         }
         for (run_idx, run) in self.runs.iter().enumerate() {
-            if let Some(offset) = run.contains(id) {
+            if run.bunch_id.as_ref() == bunch_id
+                && counter >= run.start_counter
+                && let Some(end) = run.end_counter()
+                && counter < end
+            {
+                let offset = usize::try_from(counter - run.start_counter).ok()?;
                 return Some((run_idx, offset));
             }
         }
@@ -604,7 +603,13 @@ impl IdList {
     /// Index of `id` in the present elements list, matching `articulated`'s `indexOf(id, bias)`.
     #[must_use]
     pub fn index_of(&self, id: &ElementId, bias: Bias) -> Option<isize> {
-        let (run_idx, offset) = self.find_run_index(id)?;
+        self.index_of_parts(&id.bunch_id, id.counter, bias)
+    }
+
+    /// Zero-allocation counterpart of [`Self::index_of`] taking borrowed `(bunch_id, counter)`.
+    #[must_use]
+    pub fn index_of_parts(&self, bunch_id: &str, counter: u64, bias: Bias) -> Option<isize> {
+        let (run_idx, offset) = self.find_run_index_parts(bunch_id, counter)?;
         let run = &self.runs[run_idx];
         let run_present_start = run.present_end - run.present_count();
         if !run.is_deleted {
@@ -726,7 +731,7 @@ impl IdList {
         }
         self.runs = merged;
         self.len = present_pos;
-        self.rebuild_index();
+        self.bunch_index = build_bunch_index(&self.runs);
         Ok(())
     }
 
@@ -941,6 +946,11 @@ impl ElementIdGenerator {
         bunch_id
             .strip_prefix(self.prefix.as_str())
             .and_then(|rest| rest.strip_prefix('.'))
+            .filter(|num| {
+                !num.is_empty()
+                    && num.bytes().all(|b| b.is_ascii_digit())
+                    && (num.len() == 1 || !num.starts_with('0'))
+            })
             .and_then(|num| num.parse::<u64>().ok())
             .is_some_and(|n| n < self.bunch_counter)
     }

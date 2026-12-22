@@ -382,18 +382,110 @@ fn attr_text_never_injects_raw_elements_and_holeless_block_marks_preserve_childr
         "<aside><section><p>inside</p></section></aside>"
     );
 
-    // 3. Unclamped ${tag} rejects raw-text/script tags.
-    let script_doc = Node::from_json(
+    // 3. Unclamped ${tag} rejects all raw-text and dangerous HTML tags (case-insensitively).
+    for bad_tag in [
+        "script",
+        "XMP",
+        "xmp",
+        "noembed",
+        "noframes",
+        "plaintext",
+        "svg",
+        "template",
+    ] {
+        let bad_doc = Node::from_json(
+            engine.schema(),
+            &json::json!({
+                "type": "doc",
+                "content": [{
+                    "type": "dyn",
+                    "attrs": { "tag": bad_tag },
+                    "content": [{ "type": "text", "text": "alert(1)" }]
+                }]
+            }),
+        )
+        .expect("bad tag doc");
+        assert!(
+            engine.to_html(&bad_doc).is_err(),
+            "expected unclamped tag {bad_tag:?} to be rejected"
+        );
+    }
+
+    // 4. Spanning marks coalesce across adjacent plain siblings under htmlOptions.
+    let sibling_marks_doc = Node::from_json(
         engine.schema(),
         &json::json!({
             "type": "doc",
-            "content": [{
-                "type": "dyn",
-                "attrs": { "tag": "script" },
-                "content": [{ "type": "text", "text": "alert(1)" }]
-            }]
+            "content": [
+                { "type": "paragraph", "marks": [{ "type": "wrap" }], "content": [{ "type": "text", "text": "a" }] },
+                { "type": "paragraph", "marks": [{ "type": "wrap" }], "content": [{ "type": "text", "text": "b" }] }
+            ]
         }),
     )
-    .expect("script doc");
-    assert!(engine.to_html(&script_doc).is_err());
+    .expect("sibling marks doc");
+    assert_eq!(
+        engine.to_html(&sibling_marks_doc).expect("render siblings"),
+        "<aside><p>a</p><p>b</p></aside>"
+    );
+
+    // 5. Top-level non-element toDOM specs, void/raw-text flatLists tags, and mistyped parseDOM tag are rejected at compile time.
+    for bad_to_dom in [
+        json::json!({ "$text": "label" }),
+        json::json!({ "$if": "label", "then": ["div", 0] }),
+    ] {
+        let bad_spec = json::json!({
+            "schema": {
+                "nodes": {
+                    "doc": { "content": "paragraph+" },
+                    "paragraph": { "content": "text*", "attrs": { "label": { "default": "" } } },
+                    "text": {}
+                },
+                "marks": {}
+            },
+            "toDOM": { "nodes": { "paragraph": bad_to_dom.clone() }, "marks": {} },
+            "parseDOM": { "nodes": {}, "marks": {} }
+        });
+        assert!(
+            DynamicHtml::from_json(&bad_spec).is_err(),
+            "expected non-element root toDOM {bad_to_dom} to fail compile"
+        );
+    }
+
+    for bad_list_tag in ["br", "script"] {
+        let bad_list_spec = json::json!({
+            "schema": {
+                "nodes": {
+                    "doc": { "content": "item+" },
+                    "item": { "content": "text*" },
+                    "text": {}
+                },
+                "marks": {}
+            },
+            "toDOM": { "nodes": { "item": ["li", 0] }, "marks": {} },
+            "parseDOM": { "nodes": {}, "marks": {} },
+            "htmlOptions": {
+                "flatLists": { "item": { "tag": bad_list_tag, "listStyleType": "disc" } }
+            }
+        });
+        assert!(
+            DynamicHtml::from_json(&bad_list_spec).is_err(),
+            "expected flatLists tag {bad_list_tag:?} to fail compile"
+        );
+    }
+
+    let mistyped_parse_tag = json::json!({
+        "schema": {
+            "nodes": { "doc": { "content": "paragraph+" }, "paragraph": { "content": "text*" }, "text": {} },
+            "marks": {}
+        },
+        "toDOM": { "nodes": { "paragraph": ["p", 0] }, "marks": {} },
+        "parseDOM": { "nodes": { "paragraph": [{ "tag": 123 }] }, "marks": {} }
+    });
+    let err = DynamicHtml::from_json(&mistyped_parse_tag)
+        .expect_err("mistyped parseDOM tag must fail")
+        .to_string();
+    assert!(
+        err.contains("\"tag\" must be a string"),
+        "unexpected error: {err}"
+    );
 }

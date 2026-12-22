@@ -15,6 +15,7 @@ mod rewrite;
 pub mod validated;
 mod word_diff;
 pub mod xml;
+pub mod xml_json;
 pub mod xml_parse;
 
 pub use attr_schema::{AttrSchemas, CompiledSchema, TypeKind, ValidationError};
@@ -33,3 +34,4 @@ pub use replay::{
 };
 pub use validated::ValidatedDoc;
 pub use xml::{XmlOptions, to_xml};
+pub use xml_json::to_xml_from_json;

@@ -185,10 +185,13 @@ impl EditCtx<'_, '_> {
             if !seen.insert(id_str.as_str()) {
                 return Err(Error::Other(format!("{id_str} set twice in the same set")));
             }
-            located.push(find::locate_block(self.doc, self.id_list, id_str)?);
+            located.push((
+                id_str.as_str(),
+                find::locate_block(self.doc, self.id_list, id_str)?,
+            ));
         }
 
-        for target in located {
+        for (id_str, target) in located {
             let old_type_name = target.node.node_type().name();
             let target_type = match new_type_name {
                 Some(name) => {
@@ -245,6 +248,27 @@ impl EditCtx<'_, '_> {
                         schemas.validate_map(TypeKind::Node, target_type.name(), &full_attrs)
                 {
                     return Err(Error::Other(reason.to_string()));
+                }
+                let resolved = self.tr.doc().resolve(mapped)?;
+                let current_node = resolved
+                    .node_after()
+                    .ok_or_else(|| Error::Other(format!("{id_str} missing during set")))?;
+                let idx = resolved.index(resolved.depth());
+                if !resolved
+                    .parent()
+                    .can_replace_with(idx, idx + 1, &target_type, None)?
+                {
+                    return Err(Error::Other(format!(
+                        "{id_str} can't become a <{}> inside a <{}>",
+                        target_type.name(),
+                        resolved.parent().node_type().name()
+                    )));
+                }
+                if !target_type.valid_content(current_node.content()) {
+                    return Err(Error::Other(format!(
+                        "{id_str} can't become a <{}>, which can't hold its content",
+                        target_type.name()
+                    )));
                 }
                 let prev_len = self.tr.steps().len();
                 self.tr
@@ -345,9 +369,7 @@ impl EditCtx<'_, '_> {
         let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(ids.len());
         for id_str in ids {
             if !seen.insert(id_str.as_str()) {
-                return Err(Error::Other(format!(
-                    "{id_str} listed twice in the same delete"
-                )));
+                continue;
             }
             let target = find::locate_block(self.doc, self.id_list, id_str)?;
             ranges.push((target.pos, target.pos + target.node.node_size()));
@@ -405,7 +427,9 @@ impl EditCtx<'_, '_> {
         let ast = xml_parse::parse_xml_fragment(into_xml)?;
         let elems: Vec<_> = ast
             .into_iter()
-            .filter(|node| !matches!(node, XmlNode::Text(text) if text.trim().is_empty()))
+            .filter(|node| {
+                !matches!(node, XmlNode::Text(text) | XmlNode::EscapedText(text) if text.trim().is_empty())
+            })
             .collect();
         let [into_elem] = elems.as_slice() else {
             return Err(Error::Other(

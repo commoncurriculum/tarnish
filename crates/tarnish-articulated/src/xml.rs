@@ -10,16 +10,16 @@ use tarnish::{Error, Mark, Node, NodeType, Result, Value, json};
 use crate::id_list::IdList;
 
 /// Empirical average XML output bytes per ProseMirror UTF-16 position (tags + ids + attrs).
-const ESTIMATED_XML_BYTES_PER_POS: usize = 6;
+pub(crate) const ESTIMATED_XML_BYTES_PER_POS: usize = 6;
 /// Minimum initial buffer size for serialized XML output.
-const MIN_XML_BUFFER_BYTES: usize = 256;
+pub(crate) const MIN_XML_BUFFER_BYTES: usize = 256;
 /// Spaces added per nesting level in block XML output.
-const INDENT_STEP: usize = 2;
+pub(crate) const INDENT_STEP: usize = 2;
 /// Maximum formatted length of `:` plus a `u64` counter (1 + 20 digits).
 const MAX_COUNTER_SUFFIX_LEN: usize = 21;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EdgeWhitespace {
+pub(crate) enum EdgeWhitespace {
     Escape,
     Preserve,
 }
@@ -31,9 +31,9 @@ enum QuoteStyle {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct EdgeBounds {
-    lead_end: usize,
-    tail_start: usize,
+pub(crate) struct EdgeBounds {
+    pub(crate) lead_end: usize,
+    pub(crate) tail_start: usize,
 }
 
 /// Optional host-managed block attributes omitted from XML (per node type name).
@@ -156,10 +156,49 @@ pub fn to_xml(doc: &Node<'_>, id_list: &IdList, opts: &XmlOptions) -> Result<Str
 
 const MAX_XML_INDENT_SPACES: usize = 128;
 
-fn write_indent(spaces: usize, out: &mut String) {
-    for _ in 0..spaces.min(MAX_XML_INDENT_SPACES) {
-        out.push(' ');
+pub(crate) fn write_indent(spaces: usize, out: &mut String) {
+    const SPACES: &str = "                                                                ";
+    let mut left = spaces.min(MAX_XML_INDENT_SPACES);
+    while left > 0 {
+        let n = left.min(SPACES.len());
+        out.push_str(&SPACES[..n]);
+        left -= n;
     }
+}
+
+pub(crate) fn write_u64(mut n: u64, out: &mut String) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    if let Ok(s) = std::str::from_utf8(&buf[i..]) {
+        out.push_str(s);
+    }
+}
+
+pub(crate) fn write_block_id(pos: usize, id_list: &IdList, out: &mut String) -> Result<()> {
+    let (bunch_id, counter) = id_list.at(pos)?;
+    if bunch_id
+        .bytes()
+        .any(|byte| matches!(byte, b'"' | b'&' | b'<' | b'\t' | b'\n' | b'\r'))
+    {
+        let mut id_buf = String::with_capacity(bunch_id.len() + MAX_COUNTER_SUFFIX_LEN);
+        let _ = write!(&mut id_buf, "{bunch_id}:{counter}");
+        write_xml_attribute("id", &id_buf, out);
+    } else {
+        out.push_str(" id=\"");
+        out.push_str(bunch_id);
+        out.push(':');
+        write_u64(counter, out);
+        out.push('"');
+    }
+    Ok(())
 }
 
 fn write_block(
@@ -183,25 +222,11 @@ fn write_block_inner(
 ) -> Result<()> {
     let node_type = node.node_type();
     let name = node_type.name();
-    let (bunch_id, counter) = id_list.at(pos)?;
 
     write_indent(indent, out);
     out.push('<');
     out.push_str(name);
-    // Write id="bunchId:counter" directly when no XML attribute escaping is needed.
-    if bunch_id
-        .bytes()
-        .any(|byte| matches!(byte, b'"' | b'&' | b'<' | b'\t' | b'\n' | b'\r'))
-    {
-        let mut id_buf = String::with_capacity(bunch_id.len() + MAX_COUNTER_SUFFIX_LEN);
-        let _ = write!(&mut id_buf, "{bunch_id}:{counter}");
-        write_xml_attribute("id", &id_buf, out);
-    } else {
-        out.push_str(" id=\"");
-        out.push_str(bunch_id);
-        out.push(':');
-        let _ = write!(out, "{counter}\"");
-    }
+    write_block_id(pos, id_list, out)?;
     write_node_attrs(node, &node_type, opts, out);
 
     if node_type.is_leaf() {
@@ -331,26 +356,30 @@ fn write_inline_inner(
 }
 
 fn value_ref_eq_value(value_ref: ValueRef<'_>, default: &Value) -> bool {
-    stack::grow(|| match (value_ref.kind(), default) {
+    match (value_ref.kind(), default) {
         (Kind::Null, Value::Null) => true,
         (Kind::Bool(a), Value::Bool(b)) => a == *b,
         (Kind::Number(a), Value::Number(b)) => a == *b,
         (Kind::String(a), Value::String(b)) => a == b.as_str(),
         (Kind::Array(n), Value::Array(arr)) => {
             n as usize == arr.len()
-                && value_ref
-                    .items()
-                    .zip(arr.iter())
-                    .all(|(a, b)| value_ref_eq_value(a, b))
+                && stack::grow(|| {
+                    value_ref
+                        .items()
+                        .zip(arr.iter())
+                        .all(|(a, b)| value_ref_eq_value(a, b))
+                })
         }
         (Kind::Object(n), Value::Object(map)) => {
             n as usize == map.len()
-                && value_ref
-                    .entries()
-                    .all(|(key, a)| map.get(key).is_some_and(|b| value_ref_eq_value(a, b)))
+                && stack::grow(|| {
+                    value_ref
+                        .entries()
+                        .all(|(key, a)| map.get(key).is_some_and(|b| value_ref_eq_value(a, b)))
+                })
         }
         _ => false,
-    })
+    }
 }
 
 fn is_default_attr_ref(
@@ -489,19 +518,39 @@ pub(crate) fn write_text_segment(
     }
 }
 
-fn is_xml_space(ch: char) -> bool {
+pub(crate) fn is_xml_space(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\r' | '\n')
 }
 
+pub(crate) fn is_xml_space_byte(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+}
+
 fn edge_bounds(block: &Node<'_>) -> Result<EdgeBounds> {
+    let count = block.child_count();
     let size = block.content().size();
+    if count == 0 {
+        return Ok(EdgeBounds {
+            lead_end: 0,
+            tail_start: 0,
+        });
+    }
     let mut lead_end = 0usize;
-    for index in 0..block.child_count() {
+    for index in 0..count {
         let child = block.child(index)?;
         if !child.is_text() {
             break;
         }
         let text = child.text().and_then(|t| t.as_str()).unwrap_or("");
+        if index == 0
+            && !text
+                .as_bytes()
+                .first()
+                .copied()
+                .is_some_and(is_xml_space_byte)
+        {
+            break;
+        }
         let mut space16 = 0usize;
         let mut all_space = true;
         for ch in text.chars() {
@@ -519,12 +568,21 @@ fn edge_bounds(block: &Node<'_>) -> Result<EdgeBounds> {
     }
 
     let mut tail_start = size;
-    for index in (0..block.child_count()).rev() {
+    for index in (0..count).rev() {
         let child = block.child(index)?;
         if !child.is_text() {
             break;
         }
         let text = child.text().and_then(|t| t.as_str()).unwrap_or("");
+        if index + 1 == count
+            && !text
+                .as_bytes()
+                .last()
+                .copied()
+                .is_some_and(is_xml_space_byte)
+        {
+            break;
+        }
         let mut space16 = 0usize;
         let mut all_space = true;
         for ch in text.chars().rev() {

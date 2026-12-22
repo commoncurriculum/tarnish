@@ -288,7 +288,8 @@ defmodule Tarnish.Articulated do
         opts \\ []
       )
       when (is_map(doc_json) or is_binary(doc_json)) and is_binary(articulated_state) and
-             (is_list(updates) or is_binary(updates)) do
+             (is_list(updates) or is_binary(updates)) and
+             (is_nil(skip_first) or is_map(skip_first)) and is_list(opts) do
     extra = if is_map(skip_first), do: %{skip_first: skip_first}, else: %{}
     nif_opts = build_apply_opts(opts, :children, extra)
 
@@ -326,7 +327,7 @@ defmodule Tarnish.Articulated do
         skip_first \\ nil,
         opts \\ []
       )
-      when is_list(items) do
+      when is_list(items) and (is_nil(skip_first) or is_map(skip_first)) and is_list(opts) do
     extra = if is_map(skip_first), do: %{skip_first: skip_first}, else: %{}
     nif_opts = build_apply_opts(opts, :children, extra)
     @native.articulated_apply_updates_batch(html_ref, items, nif_opts)

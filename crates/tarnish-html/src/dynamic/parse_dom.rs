@@ -246,7 +246,11 @@ fn compile_parse_rule(val: &Value) -> Result<ParseRule<HtmlNode>> {
         ));
     }
 
-    if let Some(tag_str) = obj.get("tag").and_then(Value::as_str) {
+    if is_tag {
+        let tag_str = obj
+            .get("tag")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Type("parseDOM \"tag\" must be a string".into()))?;
         let mut tag_rule = TagRule::new(tag_str);
         if let Some(skip) = obj.get("skip").and_then(Value::as_bool) {
             tag_rule.element.skip = skip;

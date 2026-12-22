@@ -899,3 +899,204 @@ fn populates_nested_json_schema_defaults_preserves_inline_spaces_and_rejects_ext
         ));
     }
 }
+
+#[test]
+fn enforces_inline_xml_parity_retype_guards_union_defaults_and_strict_update_parsing() {
+    let spec = SchemaSpec::from_json(&json::json!({
+        "nodes": {
+            "doc": { "content": "(card | leafCard)+" },
+            "card": { "content": "title paragraph+" },
+            "leafCard": { "atom": true },
+            "title": { "content": "text*", "marks": "" },
+            "paragraph": { "content": "text*" },
+            "text": {}
+        },
+        "marks": {
+            "bold": {},
+            "highlight": { "attrs": { "color": { "default": "yellow" } } }
+        }
+    }))
+    .expect("spec");
+    let schema = Schema::new(spec).expect("schema");
+    let doc = Node::from_json(
+        &schema,
+        &json::json!({
+            "type": "doc",
+            "content": [
+                {
+                    "type": "card",
+                    "content": [
+                        { "type": "title", "content": [{ "type": "text", "text": "Heading" }] },
+                        { "type": "paragraph", "content": [{ "type": "text", "text": "First" }] },
+                        { "type": "paragraph", "content": [{ "type": "text", "text": "Second" }] }
+                    ]
+                },
+                { "type": "leafCard" }
+            ]
+        }),
+    )
+    .expect("doc");
+    let ids = IdList::from_compact_json_str(&format!(
+        r#"{{"bunchIds":["b.0"],"signedCounts":[{}],"startCounterDeltas":[],"startCounterValues":[]}}"#,
+        doc.content().size()
+    ))
+    .expect("ids");
+    let edit_opts = EditOptions::new();
+    let apply_opts = ApplyOptions::new()
+        .with_anchor(AnchorPolicy::Required)
+        .with_targets(TargetsPolicy::Required);
+
+    // 1. <text/> is rejected in both replace and insert.
+    for bad in [
+        json::json!({ "op": "replace", "in": "b.0:10", "content": "hi <text/>" }),
+        json::json!({ "op": "insert", "at": "after", "id": "b.0:10", "content": "<paragraph><text/></paragraph>" }),
+    ] {
+        assert!(matches!(
+            updates_from_edit(&doc, &ids, &bad, "e1", &edit_opts),
+            EditResult::Refused { .. }
+        ));
+    }
+
+    // 2. Escaped &#10; edge newlines survive insert and rewrite.
+    let EditResult::Ok {
+        updates: ins_updates,
+        ..
+    } = updates_from_edit(
+        &doc,
+        &ids,
+        &json::json!({
+            "op": "insert",
+            "at": "after",
+            "id": "b.0:10",
+            "content": "<paragraph>&#10;edge&#10;</paragraph>"
+        }),
+        "e2",
+        &edit_opts,
+    )
+    else {
+        panic!("expected &#10; insert to succeed");
+    };
+    let ApplyResult::Ok { doc: after_ins, .. } =
+        apply_updates_atomic(&ins_updates, &doc, &ids, &apply_opts)
+    else {
+        panic!("expected &#10; insert to apply");
+    };
+    let inserted_para = after_ins
+        .child(0)
+        .expect("card")
+        .child(2)
+        .expect("inserted paragraph");
+    assert_eq!(
+        inserted_para.text_content().expect("text").as_str(),
+        Some("\nedge\n")
+    );
+
+    // 3. Disallowed marks inside title (marks: ""), escaped schema tags, U+FFFC, and nested conflicting marks are refused.
+    for bad in [
+        json::json!({ "op": "replace", "in": "b.0:1", "find": "Heading", "content": "<bold>Heading</bold>" }),
+        json::json!({ "op": "replace", "in": "b.0:10", "find": "First", "content": "&lt;bold&gt;First&lt;/bold&gt;" }),
+        json::json!({ "op": "replace", "in": "b.0:10", "find": "First", "content": "a\u{FFFC}b" }),
+        json::json!({ "op": "replace", "in": "b.0:10", "content": "<highlight color=\"red\"><highlight color=\"blue\">x</highlight></highlight>" }),
+    ] {
+        assert!(
+            matches!(
+                updates_from_edit(&doc, &ids, &bad, "e3", &edit_opts),
+                EditResult::Refused { .. }
+            ),
+            "expected refusal for {bad}"
+        );
+    }
+
+    // 4. set retype refuses invalid parent (title -> paragraph) and leaf-to-non-empty (leafCard -> card).
+    let leaf_pos = doc.child(0).expect("card").node_size();
+    for bad in [
+        json::json!({ "op": "set", "ids": ["b.0:1"], "type": "paragraph" }),
+        json::json!({ "op": "set", "ids": [format!("b.0:{leaf_pos}")], "type": "card" }),
+    ] {
+        assert!(
+            matches!(
+                updates_from_edit(&doc, &ids, &bad, "e4", &edit_opts),
+                EditResult::Refused { .. }
+            ),
+            "expected retype refusal for {bad}"
+        );
+    }
+
+    // 5. delete deduplicates repeated block IDs.
+    assert!(matches!(
+        updates_from_edit(
+            &doc,
+            &ids,
+            &json::json!({ "op": "delete", "ids": ["b.0:17", "b.0:17"] }),
+            "e5",
+            &edit_opts
+        ),
+        EditResult::Ok { .. }
+    ));
+
+    // 6. anyOf / oneOf / additionalProperties nested defaults populate cleanly.
+    let union_val = json::json!({
+        "nodes": {
+            "card": {
+                "type": "object",
+                "properties": {
+                    "config": {
+                        "anyOf": [
+                            {
+                                "type": "object",
+                                "properties": { "theme": { "type": "string", "default": "light" } },
+                                "required": ["theme"]
+                            },
+                            { "type": "null" }
+                        ]
+                    },
+                    "bag": {
+                        "type": "object",
+                        "additionalProperties": {
+                            "type": "object",
+                            "properties": { "enabled": { "type": "boolean", "default": true } }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    let union_schemas =
+        tarnish_articulated::AttrSchemas::from_json(Some(&union_val)).expect("union attr schemas");
+    let mut cfg = json::json!({});
+    union_schemas.apply_attr_defaults(
+        tarnish_articulated::TypeKind::Node,
+        "card",
+        "config",
+        &mut cfg,
+    );
+    assert_eq!(cfg, json::json!({ "theme": "light" }));
+    let mut bag = json::json!({ "k": {} });
+    union_schemas.apply_attr_defaults(tarnish_articulated::TypeKind::Node, "card", "bag", &mut bag);
+    assert_eq!(bag, json::json!({ "k": { "enabled": true } }));
+
+    // 7. Update::from_json rejects malformed null/coerced fields at parse time.
+    for bad_update in [
+        json::json!({ "type": "changeMark", "fromId": { "bunchId": "b.0", "counter": 0 }, "mark": { "type": "bold" }, "action": "add" }),
+        json::json!({ "type": "changeMark", "fromId": { "bunchId": "b.0", "counter": 0 }, "toId": null, "mark": "bold", "action": "add" }),
+        json::json!({ "type": "replace", "range": { "type": "empty", "anchorId": null }, "intent": "bogus" }),
+        json::json!({ "type": "replace", "range": { "type": "empty", "anchorId": null }, "structure": "yes" }),
+        json::json!({ "type": "replace", "range": { "type": "empty", "anchorId": null }, "slice": null }),
+        json::json!({ "type": "replace", "range": { "type": "empty", "anchorId": null }, "matches": null }),
+        json::json!({
+            "type": "replace",
+            "range": {
+                "type": "delete",
+                "anchorId": { "bunchId": "b.0", "counter": 0 },
+                "headInclId": { "bunchId": "b.0", "counter": 0 },
+                "targetIds": [{ "bunchId": "b.0", "counter": 0, "count": 1 }],
+                "expected": null
+            }
+        }),
+    ] {
+        assert!(
+            tarnish_articulated::Update::from_json(&bad_update).is_err(),
+            "expected Update::from_json to reject {bad_update}"
+        );
+    }
+}

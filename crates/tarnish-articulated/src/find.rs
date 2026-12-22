@@ -143,7 +143,7 @@ fn collect_find_plain_text(schema: &Schema, nodes: &[XmlNode], out: &mut String)
     stack::grow(|| {
         for node in nodes {
             match node {
-                XmlNode::Text(text) => out.push_str(text),
+                XmlNode::Text(text) | XmlNode::EscapedText(text) => out.push_str(text),
                 XmlNode::Element { tag, children, .. } => {
                     if let Some(node_type) = schema.node_type(tag) {
                         if node_type.is_leaf() {

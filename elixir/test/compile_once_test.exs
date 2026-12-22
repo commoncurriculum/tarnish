@@ -824,5 +824,84 @@ defmodule Tarnish.CompileOnceTest do
     assert_raise ArgumentError, fn ->
       Tarnish.Articulated.to_xml_batch(engine, List.duplicate({doc, state}, 4_097))
     end
+
+    # Dirty HardCap batches accept BigInts, integer map keys, and skewed large-then-small docs
+    # without light-scheduler Foresight or external-ETF bounce errors.
+    bigint = 10_000_000_000_000_000_000_000
+
+    skewed_doc = %{
+      "type" => "doc",
+      "content" =>
+        List.duplicate(
+          %{
+            "type" => "card",
+            "attrs" => %{"isPublic" => false},
+            "content" => [
+              %{
+                "type" => "cardTitle",
+                "attrs" => %{"color" => "red"},
+                "content" => [%{"type" => "text", "text" => String.duplicate("x", 10_000)}]
+              },
+              %{
+                "type" => "paragraph",
+                "content" => [%{"type" => "text", "text" => String.duplicate("y", 10_000)}]
+              }
+            ]
+          },
+          16
+        ) ++
+          List.duplicate(
+            %{
+              "type" => "card",
+              "attrs" => %{"isPublic" => false},
+              "content" => [
+                %{
+                  "type" => "cardTitle",
+                  "attrs" => %{"color" => "red"},
+                  "content" => [%{"type" => "text", "text" => "t"}]
+                },
+                %{"type" => "paragraph"}
+              ]
+            },
+            184
+          )
+    }
+
+    assert [{:ok, _}] = Tarnish.Html.to_html_batch(engine, [skewed_doc])
+
+    bigint_update = [
+      %{
+        "type" => "nodeAttr",
+        "elementId" => %{"bunchId" => "base.0", "counter" => 0},
+        "expected" => %{"value" => true},
+        "attr" => "isPublic",
+        "value" => %{1 => bigint}
+      }
+    ]
+
+    assert [{:ok, _}] =
+             Tarnish.Articulated.apply_updates_batch(engine, [{doc, state, bigint_update}])
+
+    # Non-JSON docs/edits/updates return {:error, _} consistently on single-item and batch NIFs.
+    bad_doc = %{"type" => "doc", "content" => [{:not_json}]}
+    assert {:error, _} = Tarnish.Articulated.to_xml(engine, bad_doc, state)
+    assert [{:error, _}] = Tarnish.Articulated.to_xml_batch(engine, [{bad_doc, state}])
+
+    # Streaming to_xml and to_xml_batch match handle-based doc_to_xml byte-for-byte.
+    assert {:ok, handle} = Tarnish.Articulated.open(engine, doc, state)
+    assert {:ok, handle_xml} = Tarnish.Articulated.doc_to_xml(engine, handle)
+    assert {:ok, ^handle_xml} = Tarnish.Articulated.to_xml(engine, doc, state)
+    assert [{:ok, ^handle_xml}] = Tarnish.Articulated.to_xml_batch(engine, [{doc, state}])
+
+    # Passing keyword opts in the skip_first (5th) arg fails loudly instead of silently dropping opts.
+    assert_raise FunctionClauseError, fn ->
+      Tarnish.Articulated.apply_updates_with_children_html(
+        engine,
+        doc,
+        state,
+        [],
+        require_targets: false
+      )
+    end
   end
 end

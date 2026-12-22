@@ -635,6 +635,7 @@ impl<'s> NodeType<'s> {
         content: Fragment<'a>,
         marks: &[Mark<'a>],
     ) -> Result<Node<'a>> {
+        self.refuse_text()?;
         self.check_content(&content)?;
         self.create_unchecked(attrs, &content, marks)
     }

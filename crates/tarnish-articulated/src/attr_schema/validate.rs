@@ -317,6 +317,36 @@ impl CompiledSchema {
                 branch.apply_defaults(value);
             }
         }
+        if let Some(branches) = &self.any_of {
+            for branch in branches {
+                let mut candidate = value.clone();
+                branch.apply_defaults(&mut candidate);
+                if branch.validate(&candidate, "").is_ok() {
+                    *value = candidate;
+                    break;
+                }
+            }
+        }
+        if let Some(branches) = &self.one_of {
+            let mut matched: Option<Value> = None;
+            let mut count = 0usize;
+            for branch in branches {
+                let mut candidate = value.clone();
+                branch.apply_defaults(&mut candidate);
+                if branch.validate(&candidate, "").is_ok() {
+                    count += 1;
+                    if count == 1 {
+                        matched = Some(candidate);
+                    } else {
+                        matched = None;
+                        break;
+                    }
+                }
+            }
+            if let Some(candidate) = matched {
+                *value = candidate;
+            }
+        }
         match value {
             Value::Object(map) => {
                 if let Some(props) = &self.properties {
@@ -327,6 +357,14 @@ impl CompiledSchema {
                             let mut val = default.clone();
                             prop_schema.apply_defaults(&mut val);
                             map.insert(key.as_str().into(), val);
+                        }
+                    }
+                }
+                if let AdditionalProperties::Schema(extra_schema) = &self.additional_properties {
+                    let known = self.properties.as_ref();
+                    for (key, existing) in map.iter_mut() {
+                        if known.is_none_or(|props| !props.contains_key(key.as_str())) {
+                            extra_schema.apply_defaults(existing);
                         }
                     }
                 }
@@ -341,6 +379,65 @@ impl CompiledSchema {
             _ => {}
         }
     }
+
+    fn apply_named_property_defaults(&self, attr_name: &str, value: &mut Value) {
+        stack::grow(|| {
+            if let Some(prop_schema) = self
+                .properties
+                .as_ref()
+                .and_then(|props| props.get(attr_name))
+            {
+                prop_schema.apply_defaults(value);
+            }
+            if let Some(branches) = &self.all_of {
+                for branch in branches {
+                    branch.apply_named_property_defaults(attr_name, value);
+                }
+            }
+            if let Some(branches) = &self.any_of {
+                for branch in branches {
+                    if let Some(prop_schema) = branch
+                        .properties
+                        .as_ref()
+                        .and_then(|props| props.get(attr_name))
+                    {
+                        let mut candidate = value.clone();
+                        prop_schema.apply_defaults(&mut candidate);
+                        if prop_schema.validate(&candidate, "").is_ok() {
+                            *value = candidate;
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(branches) = &self.one_of {
+                let mut matched: Option<Value> = None;
+                let mut count = 0usize;
+                for branch in branches {
+                    if let Some(prop_schema) = branch
+                        .properties
+                        .as_ref()
+                        .and_then(|props| props.get(attr_name))
+                    {
+                        let mut candidate = value.clone();
+                        prop_schema.apply_defaults(&mut candidate);
+                        if prop_schema.validate(&candidate, "").is_ok() {
+                            count += 1;
+                            if count == 1 {
+                                matched = Some(candidate);
+                            } else {
+                                matched = None;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(candidate) = matched {
+                    *value = candidate;
+                }
+            }
+        });
+    }
 }
 
 impl AttrSchemas {
@@ -352,12 +449,8 @@ impl AttrSchemas {
         attr_name: &str,
         value: &mut Value,
     ) {
-        if let Some(prop_schema) = self
-            .get(kind, type_name)
-            .and_then(|schema| schema.properties.as_ref())
-            .and_then(|props| props.get(attr_name))
-        {
-            prop_schema.apply_defaults(value);
+        if let Some(schema) = self.get(kind, type_name) {
+            schema.apply_named_property_defaults(attr_name, value);
         }
     }
 

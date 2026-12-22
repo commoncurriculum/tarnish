@@ -185,7 +185,7 @@ fn html_serialize_batch<'a>(
                     .map_err(|_| crate::prosemirror::Unanswered::BadArg)?;
                 cursor = tail;
                 let parsed = ctx
-                    .read_doc_batch(engine.schema(), head, ShareMode::Untracked)?
+                    .read_doc(engine.schema(), head, ShareMode::Untracked)?
                     .map(|rd| rd.doc);
                 wave.push(parsed);
             }

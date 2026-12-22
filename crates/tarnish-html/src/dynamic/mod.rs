@@ -19,7 +19,7 @@ use tarnish::dom::{DomParser, DomSerializer, ParseOptions, Target};
 use tarnish::js::stack;
 use tarnish::{Error, Fragment, Node, Result, Schema, Value, api};
 
-use crate::{HtmlNode, HtmlWriter, parse_html, to_html};
+use crate::{HtmlNode, HtmlWriter, parse_html};
 use flat_list::{FlatListJoiner, HtmlOptions, needs_trailing_break};
 use parse_dom::compile_parser;
 use to_dom::{MarkTemplates, NodeTemplates, compile_serializer};
@@ -150,13 +150,28 @@ impl DynamicHtml {
         }
 
         let mut joiner = FlatListJoiner::new();
+        let mut plain_start: Option<usize> = None;
 
         for index in skip..count {
             let child = fragment.child(index)?;
             let node_type = child.node_type();
             let name = node_type.name();
             if let Some(list_spec) = self.html_options.flat_lists.get(name) {
-                let mut inline_html = to_html(&self.serializer, child.content())?;
+                if let Some(start) = plain_start.take() {
+                    self.serializer
+                        .write_fragment_range(fragment, start, index, writer)?;
+                }
+                let mut inline_writer = HtmlWriter::new();
+                let child_marks: Vec<_> = child.marks().iter().collect();
+                if child_marks.is_empty() {
+                    self.serializer
+                        .write_fragment(child.content(), &mut inline_writer)?;
+                } else {
+                    self.write_with_marks(&child_marks, &mut inline_writer, |w| {
+                        self.serializer.write_fragment(child.content(), w)
+                    })?;
+                }
+                let mut inline_html = inline_writer.finish();
                 if let Some(tb) = &self.html_options.trailing_break
                     && needs_trailing_break(&child)?
                 {
@@ -170,16 +185,29 @@ impl DynamicHtml {
                 joiner.flush_into(writer)?;
             }
 
+            let is_special = (!node_type.is_leaf() && !node_type.inline_content())
+                || (self.html_options.trailing_break.is_some() && needs_trailing_break(&child)?);
+
+            if !is_special {
+                plain_start.get_or_insert(index);
+                continue;
+            }
+
+            if let Some(start) = plain_start.take() {
+                self.serializer
+                    .write_fragment_range(fragment, start, index, writer)?;
+            }
+
             if !node_type.is_leaf() && !node_type.inline_content() {
                 self.write_container_with_options(&child, writer)?;
-            } else if let Some(tb) = &self.html_options.trailing_break
-                && needs_trailing_break(&child)?
-            {
+            } else if let Some(tb) = &self.html_options.trailing_break {
                 self.write_node_with_trailing_break(&child, &tb.html, writer)?;
-            } else {
-                self.serializer
-                    .write_fragment(&Fragment::from_node(child), writer)?;
             }
+        }
+
+        if let Some(start) = plain_start.take() {
+            self.serializer
+                .write_fragment_range(fragment, start, count, writer)?;
         }
 
         if !joiner.is_empty() {

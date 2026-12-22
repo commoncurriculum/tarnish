@@ -211,6 +211,35 @@ pub(crate) fn replace_inline<'a>(
     inheritance: MarkInheritance,
 ) -> Result<()> {
     let schema = block.schema();
+    let block_type = block.node_type();
+    for node in &parsed_nodes {
+        for mark in node.marks().iter() {
+            let mark_type = mark.mark_type();
+            if !block_type.allows_mark_type(&mark_type) {
+                return Err(Error::Other(format!(
+                    "<{}> can't hold <{}>",
+                    block_type.name(),
+                    mark_type.name()
+                )));
+            }
+        }
+    }
+    let existing_text = block
+        .text_between(
+            0,
+            block.content().size(),
+            Some(&tarnish::Text::from("\n")),
+            None,
+        )?
+        .to_string_lossy()
+        .into_owned();
+    crate::xml_parse::check_inline_text_guards(
+        schema,
+        &parsed_nodes,
+        &existing_text,
+        &[block_type],
+    )?;
+
     let content_start = block_pos + 1;
     let inherit = inheritance == MarkInheritance::Inherit
         && parsed_nodes

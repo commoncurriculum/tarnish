@@ -40,7 +40,10 @@ pub enum XmlNode {
         attrs: Vec<(String, String)>,
         children: Vec<XmlNode>,
     },
+    /// Raw unescaped text from XML source (eligible for pretty-print edge newline trimming).
     Text(String),
+    /// Entity-unescaped or CDATA text (never stripped by pretty-print edge newline trimming).
+    EscapedText(String),
 }
 
 /// Validation and managed-attribute policy passed during XML edit parsing.
@@ -66,15 +69,48 @@ fn read_attrs(start: &BytesStart<'_>) -> Result<Vec<(String, String)>> {
     Ok(attrs)
 }
 
-fn push_text(target: &mut Vec<XmlNode>, text: String) {
+fn push_text(target: &mut Vec<XmlNode>, text: String, escaped: bool) {
     if text.is_empty() {
         return;
     }
-    if let Some(XmlNode::Text(prev)) = target.last_mut() {
-        prev.push_str(&text);
-    } else {
-        target.push(XmlNode::Text(text));
+    match (target.last_mut(), escaped) {
+        (Some(XmlNode::Text(prev)), false) | (Some(XmlNode::EscapedText(prev)), true) => {
+            prev.push_str(&text);
+        }
+        (_, false) => target.push(XmlNode::Text(text)),
+        (_, true) => target.push(XmlNode::EscapedText(text)),
     }
+}
+
+/// Splits raw XML text into raw literal runs and entity-unescaped runs so character references
+/// such as `&#10;` are preserved during pretty-print edge newline trimming.
+fn push_xml_text_chunks(target: &mut Vec<XmlNode>, raw: &str) -> Result<()> {
+    if !raw.contains('&') {
+        push_text(target, raw.to_owned(), false);
+        return Ok(());
+    }
+    let mut rest = raw;
+    while !rest.is_empty() {
+        if let Some(amp) = rest.find('&') {
+            if amp > 0 {
+                push_text(target, rest[..amp].to_owned(), false);
+            }
+            let after_amp = &rest[amp..];
+            let semi = after_amp
+                .find(';')
+                .ok_or_else(|| Error::Other("unterminated XML entity reference".into()))?;
+            let entity = &after_amp[..=semi];
+            let unescaped = quick_xml::escape::unescape(entity)
+                .map_err(|err| Error::Other(format!("invalid XML text/entity: {err}")))?
+                .into_owned();
+            push_text(target, unescaped, true);
+            rest = &after_amp[semi + 1..];
+        } else {
+            push_text(target, rest.to_owned(), false);
+            break;
+        }
+    }
+    Ok(())
 }
 
 struct OpenElement {
@@ -152,14 +188,12 @@ pub fn parse_xml_fragment(input: &str) -> Result<Vec<XmlNode>> {
                 }
             }
             Ok(Event::Text(text)) => {
-                let unescaped = text
-                    .unescape()
-                    .map_err(|err| Error::Other(format!("invalid XML text/entity: {err}")))?
-                    .into_owned();
+                let raw = std::str::from_utf8(text.as_ref())
+                    .map_err(|err| Error::Other(format!("invalid UTF-8 in XML text: {err}")))?;
                 let target = open_stack
                     .last_mut()
                     .map_or(&mut root, |parent| &mut parent.children);
-                push_text(target, unescaped);
+                push_xml_text_chunks(target, raw)?;
             }
             Ok(Event::CData(cdata)) => {
                 let text = std::str::from_utf8(cdata.as_ref())
@@ -168,7 +202,7 @@ pub fn parse_xml_fragment(input: &str) -> Result<Vec<XmlNode>> {
                 let target = open_stack
                     .last_mut()
                     .map_or(&mut root, |parent| &mut parent.children);
-                push_text(target, text);
+                push_text(target, text, true);
             }
             Ok(Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_)) => {}
             Ok(Event::Eof) => break,
@@ -329,22 +363,146 @@ pub(crate) fn parse_inline_nodes(
     trim: TrimMode,
     ctx: ParseContext<'_>,
 ) -> Result<Vec<Node<'static>>> {
-    let raw = match trim {
-        TrimMode::Trim => trim_xml_edge_end(trim_xml_edge_start(xml)),
-        TrimMode::Preserve => xml,
-    };
-    if raw.is_empty() {
+    if xml.is_empty() {
         return Ok(Vec::new());
     }
-    let ast = parse_xml_fragment(raw)?;
-    let mut out = Vec::with_capacity(ast.len());
-    let mut active_marks = Vec::new();
-    collect_inline(schema, &ast, &mut active_marks, ctx, &mut out)?;
-    Ok(out)
+    let ast = parse_xml_fragment(xml)?;
+    collect_inline_from_xml(schema, &ast, trim, ctx)
+}
+
+fn push_merged_text(
+    schema: &Schema,
+    out: &mut Vec<Node<'static>>,
+    text: &str,
+    active_marks: &[Mark<'static>],
+) -> Result<()> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    if let Some(prev) = out.last()
+        && let Some(prev_text) = prev.text()
+        && prev.marks().len() == active_marks.len()
+        && prev
+            .marks()
+            .iter()
+            .zip(active_marks.iter())
+            .all(|(a, b)| a == *b)
+    {
+        let mut combined = prev_text.to_string_lossy().into_owned();
+        combined.push_str(text);
+        *out.last_mut().expect("non-empty") = schema.text(combined.as_str(), active_marks)?;
+    } else {
+        out.push(schema.text(text, active_marks)?);
+    }
+    Ok(())
+}
+
+/// Refuses U+FFFC object-replacement characters and escaped schema tags (like `&lt;bold&gt;`)
+/// unless the existing text already contained them, matching `articulated-ops/src/xml/inline.ts`.
+pub(crate) fn check_inline_text_guards(
+    schema: &Schema,
+    nodes: &[Node<'_>],
+    existing_text: &str,
+    holders: &[NodeType<'_>],
+) -> Result<()> {
+    const OBJECT_CHAR: char = '\u{FFFC}';
+    let existing_has_obj = existing_text.contains(OBJECT_CHAR);
+    for node in nodes {
+        if let Some(text) = node.text() {
+            let s = text.to_string_lossy();
+            if !existing_has_obj && s.contains(OBJECT_CHAR) {
+                return Err(Error::Other(format!(
+                    "{OBJECT_CHAR} stands for an inline node only in a find; write the node as its element"
+                )));
+            }
+            check_escaped_tags_in_str(schema, &s, existing_text, holders)?;
+        } else {
+            let mut err: Option<Error> = None;
+            node.descendants(&mut |child, _, _, _| {
+                if err.is_some() {
+                    return Ok(false);
+                }
+                if let Some(text) = child.text() {
+                    let s = text.to_string_lossy();
+                    if !existing_has_obj && s.contains(OBJECT_CHAR) {
+                        err = Some(Error::Other(format!(
+                            "{OBJECT_CHAR} stands for an inline node only in a find; write the node as its element"
+                        )));
+                        return Ok(false);
+                    }
+                    if let Err(e) = check_escaped_tags_in_str(schema, &s, existing_text, holders) {
+                        err = Some(e);
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            })?;
+            if let Some(e) = err {
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_escaped_tags_in_str(
+    schema: &Schema,
+    text: &str,
+    existing_text: &str,
+    holders: &[NodeType<'_>],
+) -> Result<()> {
+    if !text.contains('<') {
+        return Ok(());
+    }
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        if i < bytes.len() && bytes[i] == b'/' {
+            i += 1;
+        }
+        let name_start = i;
+        if i < bytes.len() && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+            i += 1;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-')
+            {
+                i += 1;
+            }
+            if i < bytes.len()
+                && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/' || bytes[i] == b'>')
+            {
+                let name = &text[name_start..i];
+                let matched_tag = &text[start..=i];
+                let held = if let Some(mark) = schema.mark_type(name) {
+                    holders.iter().any(|holder| holder.allows_mark_type(&mark))
+                } else if let Some(node) = schema.node_type(name) {
+                    node.is_inline()
+                        && !node.is_text()
+                        && holders
+                            .iter()
+                            .any(|holder| holder.content_match().match_type(&node).is_some())
+                } else {
+                    false
+                };
+                if held && !existing_text.contains(matched_tag) {
+                    return Err(Error::Other(format!(
+                        "the text holds an escaped <{name}> tag; write tags as XML, not escaped (&lt;)"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Build inline ProseMirror nodes from already-parsed XML children, optionally trimming leading
-/// and trailing pretty-print newline whitespace across edge text nodes without cloning the child AST.
+/// and trailing pretty-print newline whitespace across raw edge text nodes without cloning the AST.
 pub(crate) fn collect_inline_from_xml(
     schema: &Schema,
     nodes: &[XmlNode],
@@ -371,7 +529,7 @@ pub(crate) fn collect_inline_from_xml(
                         break;
                     }
                 }
-                XmlNode::Element { .. } => break,
+                XmlNode::EscapedText(_) | XmlNode::Element { .. } => break,
             }
         }
         if start == end {
@@ -394,7 +552,7 @@ pub(crate) fn collect_inline_from_xml(
                             break;
                         }
                     }
-                    XmlNode::Element { .. } => break,
+                    XmlNode::EscapedText(_) | XmlNode::Element { .. } => break,
                 }
             }
         }
@@ -403,11 +561,11 @@ pub(crate) fn collect_inline_from_xml(
     let mut out = Vec::with_capacity(end.saturating_sub(start) + 2);
     let mut active_marks = Vec::new();
     if let Some(text) = lead_text {
-        out.push(schema.text(text, &active_marks)?);
+        push_merged_text(schema, &mut out, text, &active_marks)?;
     }
     collect_inline(schema, &nodes[start..end], &mut active_marks, ctx, &mut out)?;
     if let Some(text) = trail_text {
-        out.push(schema.text(text, &active_marks)?);
+        push_merged_text(schema, &mut out, text, &active_marks)?;
     }
     Ok(out)
 }
@@ -431,10 +589,8 @@ fn collect_inline_inner(
 ) -> Result<()> {
     for node in nodes {
         match node {
-            XmlNode::Text(text) => {
-                if !text.is_empty() {
-                    out.push(schema.text(text.as_str(), active_marks)?);
-                }
+            XmlNode::Text(text) | XmlNode::EscapedText(text) => {
+                push_merged_text(schema, out, text.as_str(), active_marks)?;
             }
             XmlNode::Element {
                 tag,
@@ -463,25 +619,32 @@ fn collect_inline_inner(
                     }
                     for existing in active_marks.iter() {
                         let existing_type = existing.mark_type();
-                        if existing_type.name() != mark_type.name()
+                        if *existing != mark
                             && (mark_type.excludes(&existing_type)
                                 || existing_type.excludes(&mark_type))
                         {
                             return Err(Error::Other(format!(
-                                "<{}> excludes <{}>",
+                                "<{}> can't go inside <{}>",
                                 mark_type.name(),
                                 existing_type.name()
                             )));
                         }
                     }
-                    active_marks.push(mark);
+                    let pushed = if active_marks.contains(&mark) {
+                        false
+                    } else {
+                        active_marks.push(mark);
+                        true
+                    };
                     let res = collect_inline(schema, children, active_marks, ctx, out);
-                    active_marks.pop();
+                    if pushed {
+                        active_marks.pop();
+                    }
                     res?;
                 } else if let Some(node_type) = schema.node_type(tag) {
-                    if !node_type.is_inline() {
+                    if !node_type.is_inline() || node_type.is_text() {
                         return Err(Error::Other(format!(
-                            "<{tag}> is a block node, not inline content"
+                            "<{tag}> is not a mark or an inline node"
                         )));
                     }
                     let attr_map = build_attrs_map(
@@ -569,7 +732,7 @@ pub(crate) fn parse_block_nodes(
     let mut out = Vec::with_capacity(ast.len());
     for node in &ast {
         match node {
-            XmlNode::Text(text) => {
+            XmlNode::Text(text) | XmlNode::EscapedText(text) => {
                 if !text.trim().is_empty() {
                     return Err(Error::Other(format!(
                         "unexpected text outside a block: {:?}",
@@ -668,13 +831,14 @@ fn build_block_node_step(
             TrimMode::Trim
         };
         let inline = collect_inline_from_xml(schema, children, trim, ctx)?;
+        check_inline_text_guards(schema, &inline, "", std::slice::from_ref(&node_type))?;
         Fragment::from_array(inline)
     } else {
         let mut blocks = Vec::with_capacity(children.len());
         for child in children {
             match child {
-                XmlNode::Text(text) if text.trim().is_empty() => {}
-                XmlNode::Text(text) => {
+                XmlNode::Text(text) | XmlNode::EscapedText(text) if text.trim().is_empty() => {}
+                XmlNode::Text(text) | XmlNode::EscapedText(text) => {
                     return Err(Error::Other(format!(
                         "unexpected text {:?} inside container <{tag}>",
                         text.trim()

@@ -1,9 +1,11 @@
 //! Validated ProseMirror document + articulated [`IdList`] pair.
 //!
-//! Constructing a [`ValidatedDoc`] enforces all three invariants once at the boundary:
+//! Constructing a [`ValidatedDoc`] enforces the $O(1)$ structural invariants at the boundary:
 //! 1. The root node's type matches `schema.top_node_type()`.
-//! 2. `doc.check()` passes all ProseMirror content/mark constraints.
-//! 3. `id_list.len() == doc.content().size()`.
+//! 2. `id_list.len() == doc.content().size()`.
+//!
+//! Full ProseMirror content/mark validation (`doc.check()`) runs post-apply inside atomic replay,
+//! matching ProseMirror JS and `articulated-ops` (which do not run `doc.check()` on reads/edits).
 
 use tarnish::{Error, Node, Result, Schema};
 
@@ -33,7 +35,6 @@ impl<'a> ValidatedDoc<'a> {
                 doc.node_type().name()
             )));
         }
-        doc.check()?;
         if id_list.len() != doc.content().size() {
             return Err(Error::Range(format!(
                 "the document has {} character ids for {} positions",

@@ -167,16 +167,27 @@ impl TagTemplate {
                     None => raw_val.as_ref(),
                 };
                 let tag = HtmlTagName::parse(&format!("{prefix}{chosen}{suffix}"))?;
-                if clamp.is_none()
-                    && matches!(
-                        tag.as_str().to_ascii_lowercase().as_str(),
-                        "script" | "style" | "iframe" | "object" | "embed"
-                    )
-                {
-                    return Err(Error::Syntax(format!(
-                        "disallowed interpolated HTML tag {:?}",
-                        tag.as_str()
-                    )));
+                if clamp.is_none() {
+                    let lower = tag.as_str().to_ascii_lowercase();
+                    if crate::serialize::is_raw_text(&lower)
+                        || matches!(
+                            lower.as_str(),
+                            "object"
+                                | "embed"
+                                | "noscript"
+                                | "svg"
+                                | "math"
+                                | "base"
+                                | "meta"
+                                | "link"
+                                | "template"
+                        )
+                    {
+                        return Err(Error::Syntax(format!(
+                            "disallowed interpolated HTML tag {:?}",
+                            tag.as_str()
+                        )));
+                    }
                 }
                 Ok(Cow::Owned(tag.as_str().to_owned()))
             }
@@ -465,7 +476,9 @@ enum SpecTemplateKind {
 
 impl SpecTemplate {
     pub(crate) fn compile(val: &Value) -> Result<Self> {
-        Ok(Self(SpecTemplateKind::compile(val)?))
+        let kind = SpecTemplateKind::compile(val)?;
+        kind.validate_root()?;
+        Ok(Self(kind))
     }
 
     pub(crate) fn render<'a>(&self, attrs: &tarnish::Attrs<'a>) -> Result<DomSpec<'a, HtmlNode>> {
@@ -474,6 +487,23 @@ impl SpecTemplate {
 }
 
 impl SpecTemplateKind {
+    fn validate_root(&self) -> Result<()> {
+        match self {
+            Self::Element { .. } => Ok(()),
+            Self::Conditional {
+                then_branch,
+                else_branch: Some(else_branch),
+                ..
+            } => {
+                stack::grow(|| then_branch.validate_root())?;
+                stack::grow(|| else_branch.validate_root())
+            }
+            _ => Err(Error::Type(
+                "top-level toDOM template must produce an element array (or $if with both then and else elements)"
+                    .into(),
+            )),
+        }
+    }
     fn compile(val: &Value) -> Result<Self> {
         stack::grow(|| Self::compile_inner(val))
     }

@@ -53,7 +53,7 @@ pub(crate) fn batch_pool() -> Option<&'static rayon::ThreadPool> {
     BATCH_POOL
         .get_or_init(|| {
             let fallback = std::thread::available_parallelism()
-                .map(|n| (n.get() / 2).clamp(1, 4))
+                .map(|n| n.get().min(4))
                 .unwrap_or(1);
             if fallback <= 1 {
                 None
@@ -126,7 +126,7 @@ pub fn load(_env: Env, info: Term, conversions: Option<&'static dyn Conversions>
         },
     };
     if BATCH_POOL.get().is_none() {
-        let batch_threads = (threads / 2).clamp(1, 4);
+        let batch_threads = threads.min(4);
         let pool = if batch_threads <= 1 {
             None
         } else {

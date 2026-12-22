@@ -8,7 +8,7 @@
 use tarnish::{Node, Schema, SchemaSpec, Value, json};
 use tarnish_articulated::{
     AnchorPolicy, ApplyOptions, ApplyResult, EditOptions, EditResult, IdList, TargetsPolicy,
-    XmlOptions, apply_updates_atomic, to_xml, updates_from_edit,
+    XmlOptions, apply_updates_atomic, to_xml, to_xml_from_json, updates_from_edit,
 };
 
 const FIXTURE: &str = include_str!("fixtures/conformance.json");
@@ -37,6 +37,12 @@ fn xml_conformance_matches_articulated_ops_byte_for_byte() {
         let expected = case["expected_xml"].as_str().expect("expected_xml");
         let actual = to_xml(&doc, &ids, &XmlOptions::default()).expect(name);
         assert_eq!(actual, expected, "XML mismatch in case `{name}`");
+        let direct =
+            to_xml_from_json(&schema, &case["doc"], &ids, &XmlOptions::default()).expect(name);
+        assert_eq!(
+            direct, expected,
+            "to_xml_from_json mismatch in case `{name}`"
+        );
     }
 }
 

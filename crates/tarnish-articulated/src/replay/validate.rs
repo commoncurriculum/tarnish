@@ -207,6 +207,33 @@ pub(crate) fn check_managed_attrs(
 
 /// Exact port of `articulated-ops/src/replay.ts`'s `changedAttrError`: validates only nodes and
 /// marks that were created or whose markup/attrs changed relative to `(before_doc, before_ids)`.
+fn value_refs_eq(a: tarnish::chunk::ValueRef<'_>, b: tarnish::chunk::ValueRef<'_>) -> bool {
+    use tarnish::chunk::Kind;
+    match (a.kind(), b.kind()) {
+        (Kind::Null, Kind::Null) => true,
+        (Kind::Bool(x), Kind::Bool(y)) => x == y,
+        (Kind::Number(x), Kind::Number(y)) => x == y,
+        (Kind::String(x), Kind::String(y)) => x == y,
+        (Kind::Array(n), Kind::Array(m)) => {
+            n == m && stack::grow(|| a.items().zip(b.items()).all(|(x, y)| value_refs_eq(x, y)))
+        }
+        (Kind::Object(n), Kind::Object(m)) => {
+            n == m
+                && stack::grow(|| {
+                    a.entries()
+                        .all(|(k, x)| b.get(k).is_some_and(|y| value_refs_eq(x, y)))
+                })
+        }
+        _ => false,
+    }
+}
+
+fn attrs_eq(a: &tarnish::Attrs<'_>, b: &tarnish::Attrs<'_>) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .all(|(k, x)| b.get(k).is_some_and(|y| value_refs_eq(x, y)))
+}
+
 pub(crate) fn changed_attr_error(
     before_doc: &Node<'_>,
     before_ids: &IdList,
@@ -218,7 +245,7 @@ pub(crate) fn changed_attr_error(
         return Ok(None);
     }
     let root_changed = before_doc.node_type().name() != after_doc.node_type().name()
-        || before_doc.attrs().to_map() != after_doc.attrs().to_map();
+        || !attrs_eq(&before_doc.attrs(), &after_doc.attrs());
     if root_changed
         && let Err(err) = schemas.validate_attrs(
             TypeKind::Node,
@@ -235,8 +262,8 @@ pub(crate) fn changed_attr_error(
             if error.is_some() {
                 return Ok(false);
             }
-            let id = after_ids.at_id(pos)?;
-            let previous = match before_ids.index_of(&id, Bias::None) {
+            let (bunch_id, counter) = after_ids.at(pos)?;
+            let previous = match before_ids.index_of_parts(bunch_id, counter, Bias::None) {
                 Some(old_pos) => before_doc.node_at(old_pos as usize)?,
                 None => None,
             };
@@ -248,7 +275,7 @@ pub(crate) fn changed_attr_error(
                 None => true,
                 Some(prev) => {
                     prev.node_type().name() != node.node_type().name()
-                        || prev.attrs().to_map() != node.attrs().to_map()
+                        || !attrs_eq(&prev.attrs(), &node.attrs())
                 }
             };
             if markup_changed

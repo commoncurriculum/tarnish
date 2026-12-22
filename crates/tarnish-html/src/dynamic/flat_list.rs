@@ -54,6 +54,13 @@ impl HtmlOptions {
                     .and_then(Value::as_str)
                     .ok_or_else(|| Error::Type("flatLists entry missing \"tag\"".into()))?;
                 let tag = HtmlTagName::parse(tag_raw)?;
+                let lower = tag.as_str().to_ascii_lowercase();
+                if crate::serialize::is_void(&lower) || crate::serialize::is_raw_text(&lower) {
+                    return Err(Error::Type(format!(
+                        "flatLists tag {:?} cannot be a void or raw-text HTML element",
+                        tag.as_str()
+                    )));
+                }
                 let style_raw = entry_obj
                     .get("listStyleType")
                     .and_then(Value::as_str)

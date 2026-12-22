@@ -81,7 +81,9 @@ pub(crate) fn run_rewrite<'a>(
     let ast = xml_parse::parse_xml_fragment(content_xml)?;
     let elems: Vec<&XmlNode> = ast
         .iter()
-        .filter(|node| !matches!(node, XmlNode::Text(text) if text.trim().is_empty()))
+        .filter(|node| {
+            !matches!(node, XmlNode::Text(text) | XmlNode::EscapedText(text) if text.trim().is_empty())
+        })
         .collect();
     if elems.is_empty() {
         return Err(Error::Other("rewrite holds no nodes".into()));
@@ -285,8 +287,8 @@ fn parse_rewrite_node_inner(
     let mut out_children = Vec::with_capacity(children.len());
     for child in children {
         match child {
-            XmlNode::Text(text) if text.trim().is_empty() => {}
-            XmlNode::Text(text) => {
+            XmlNode::Text(text) | XmlNode::EscapedText(text) if text.trim().is_empty() => {}
+            XmlNode::Text(text) | XmlNode::EscapedText(text) => {
                 return Err(Error::Other(format!(
                     "unexpected text {:?} inside container <{tag}>",
                     text.trim()

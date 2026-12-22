@@ -18,9 +18,9 @@ use crate::html::{BATCH_WAVE_SIZE, JsonInput, MAX_BATCH_BYTES, MAX_BATCH_ITEMS, 
 use crate::prosemirror::Unanswered;
 use crate::share::Base;
 
-struct XmlBatchItem {
-    doc: Result<Node<'static>, String>,
-    state: String,
+enum XmlBatchItem {
+    Ready(Result<String, String>),
+    Raw { raw: String, state: String },
 }
 
 struct EditBatchItem {
@@ -81,30 +81,49 @@ pub(super) fn articulated_to_xml_batch<'a>(
         while remaining > 0 {
             let wave_len = remaining.min(BATCH_WAVE_SIZE);
             let mut wave = Vec::with_capacity(wave_len);
+            let mut has_raw = false;
             for _ in 0..wave_len {
                 let (head, tail) = cursor.list_get_cell().map_err(|_| Unanswered::BadArg)?;
                 cursor = tail;
                 let (doc_term, state_term): (Term<'a>, Term<'a>) =
                     head.decode().map_err(|_| Unanswered::BadArg)?;
-                let state = ctx.read_str(state_term)?.to_owned();
-                let doc = ctx
-                    .read_doc_batch(schema, doc_term, ShareMode::Untracked)?
-                    .map(|rd| rd.doc);
-                wave.push(XmlBatchItem { doc, state });
+                if let Ok(raw) = doc_term.decode::<&str>() {
+                    let state = ctx.read_str(state_term)?.to_owned();
+                    ctx.charge_read(raw.len())?;
+                    has_raw = true;
+                    wave.push(XmlBatchItem::Raw {
+                        raw: raw.to_owned(),
+                        state,
+                    });
+                } else {
+                    let res = ctx.read_to_xml(schema, doc_term, state_term, xml_opts)?;
+                    wave.push(XmlBatchItem::Ready(res));
+                }
             }
             remaining -= wave_len;
 
-            let results: Vec<Result<String, String>> = run_batch_wave(wave, |item| {
-                catch_unwind(AssertUnwindSafe(|| {
-                    let doc = item.doc?;
-                    let id_list = IdList::from_compact_json_str(&item.state)
-                        .map_err(|err| err.to_string())?;
-                    let vdoc =
-                        ValidatedDoc::new(schema, doc, id_list).map_err(|err| err.to_string())?;
-                    vdoc.to_xml(xml_opts).map_err(|err| err.to_string())
-                }))
-                .unwrap_or_else(|_| Err("internal panic during XML serialization".to_owned()))
-            });
+            let results: Vec<Result<String, String>> = if has_raw {
+                run_batch_wave(wave, |item| match item {
+                    XmlBatchItem::Ready(res) => res,
+                    XmlBatchItem::Raw { raw, state } => catch_unwind(AssertUnwindSafe(|| {
+                        let doc =
+                            Node::from_json_text(schema, &raw).map_err(|err| err.to_string())?;
+                        let id_list =
+                            IdList::from_compact_json_str(&state).map_err(|err| err.to_string())?;
+                        let vdoc = ValidatedDoc::new(schema, doc, id_list)
+                            .map_err(|err| err.to_string())?;
+                        vdoc.to_xml(xml_opts).map_err(|err| err.to_string())
+                    }))
+                    .unwrap_or_else(|_| Err("internal panic during XML serialization".to_owned())),
+                })
+            } else {
+                wave.into_iter()
+                    .map(|item| match item {
+                        XmlBatchItem::Ready(res) => res,
+                        XmlBatchItem::Raw { .. } => unreachable!("has_raw is false"),
+                    })
+                    .collect()
+            };
 
             for res in results {
                 let encoded = match res {
@@ -150,9 +169,9 @@ pub(super) fn articulated_updates_from_edit_batch<'a>(
                 let state = ctx.read_str(state_term)?.to_owned();
                 let bunch_prefix = ctx.read_str(prefix_term)?.to_owned();
                 let doc = ctx
-                    .read_doc_batch(schema, doc_term, ShareMode::Untracked)?
+                    .read_doc(schema, doc_term, ShareMode::Untracked)?
                     .map(|rd| rd.doc);
-                let edit = ctx.read_json_input_batch(edit_term, "edit is not valid JSON")?;
+                let edit = ctx.read_json_input_checked(edit_term, "edit is not valid JSON")?;
                 wave.push(EditBatchItem {
                     doc,
                     state,
@@ -232,7 +251,7 @@ pub(super) fn articulated_apply_updates_batch<'a>(
                 let (doc_term, state_term, updates_term): (Term<'a>, Term<'a>, Term<'a>) =
                     head.decode().map_err(|_| Unanswered::BadArg)?;
                 let state = ctx.read_str(state_term)?.to_owned();
-                let (doc, base) = match ctx.read_doc_batch(schema, doc_term, share_mode)? {
+                let (doc, base) = match ctx.read_doc(schema, doc_term, share_mode)? {
                     Ok(rd) => {
                         let base = (opts.encoding == DocEncoding::Term
                             && rd.source == DocSource::Map)
@@ -242,7 +261,7 @@ pub(super) fn articulated_apply_updates_batch<'a>(
                     Err(err) => (Err(err), None),
                 };
                 let updates =
-                    ctx.read_json_input_batch(updates_term, "updates are not valid JSON")?;
+                    ctx.read_json_input_checked(updates_term, "updates are not valid JSON")?;
                 share_bases.push(base);
                 wave.push(ApplyBatchItem {
                     doc,

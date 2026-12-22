@@ -234,21 +234,12 @@ fn do_to_xml<'a>(
         };
     }
 
-    let read = match ctx.read_validated_doc(
-        target.schema(),
-        doc_or_handle,
-        state_term,
-        ShareMode::Untracked,
-    )? {
-        Ok(read) => read,
-        Err(err) => return Ok(ctx.error(err)),
-    };
-    match read.doc.to_xml(xml_opts) {
+    match ctx.read_to_xml(target.schema(), doc_or_handle, state_term, xml_opts)? {
         Ok(xml) => {
             let term = ctx.write_string(xml)?;
             Ok(ctx.ok(term))
         }
-        Err(err) => Ok(ctx.error(err.to_string())),
+        Err(err) => Ok(ctx.error(err)),
     }
 }
 
@@ -332,7 +323,10 @@ fn do_updates_from_edit<'a>(
 ) -> Answer<'a> {
     let target = TargetSchema::decode(target_term)?;
     let edit_opts = target.edit_options();
-    let edit_input = ctx.read_json_input(edit_term)?;
+    let edit_input = match ctx.read_json_input_checked(edit_term, "edit is not valid JSON")? {
+        Ok(input) => input,
+        Err(err) => return Ok(ctx.error(err)),
+    };
 
     if let Ok(handle) = doc_or_handle.decode::<ResourceArc<ArticulatedDocResource>>() {
         if let Err(err) = handle.doc.verify_schema(target.schema()) {
@@ -411,7 +405,11 @@ fn do_apply_updates<'a>(
     let target = TargetSchema::decode(target_term)?;
     let opts = ApplyOpts::decode(ctx, opts_term)?;
     let apply_opts = target.apply_options(opts.anchor, opts.targets);
-    let updates_input = ctx.read_json_input(updates_term)?;
+    let updates_input =
+        match ctx.read_json_input_checked(updates_term, "updates are not valid JSON")? {
+            Ok(input) => input,
+            Err(err) => return Ok(ctx.error(err)),
+        };
 
     if let Ok(handle) = doc_or_handle.decode::<ResourceArc<ArticulatedDocResource>>() {
         if let Err(err) = handle.doc.verify_schema(target.schema()) {

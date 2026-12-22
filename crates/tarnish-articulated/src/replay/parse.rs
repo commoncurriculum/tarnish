@@ -48,9 +48,6 @@ pub(crate) fn parse_target_runs(val: Option<&Value>) -> Result<Option<Vec<Target
     let Some(val) = val else {
         return Ok(None);
     };
-    if val.is_null() {
-        return Ok(None);
-    }
     let arr = val
         .as_array()
         .ok_or_else(|| Error::Type("targetIds must be an array".into()))?;
@@ -59,6 +56,48 @@ pub(crate) fn parse_target_runs(val: Option<&Value>) -> Result<Option<Vec<Target
         runs.push(TargetRun::from_json(entry)?);
     }
     Ok(Some(runs))
+}
+
+fn validate_slice_json(val: &Value, label: &str) -> Result<Value> {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| Error::Type(format!("{label} must be an object")))?;
+    if let Some(content) = obj.get("content")
+        && !content.is_array()
+    {
+        return Err(Error::Type(format!("{label}.content must be an array")));
+    }
+    if let Some(open_start) = obj.get("openStart") {
+        let _ = id_list::value_to_usize(open_start, "slice.openStart")?;
+    }
+    if let Some(open_end) = obj.get("openEnd") {
+        let _ = id_list::value_to_usize(open_end, "slice.openEnd")?;
+    }
+    Ok(val.clone())
+}
+
+fn validate_mark_json(val: &Value, label: &str) -> Result<Value> {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| Error::Type(format!("{label} must be an object")))?;
+    if !obj.get("type").is_some_and(Value::is_string) {
+        return Err(Error::Type(format!("{label}.type must be a string")));
+    }
+    if let Some(attrs) = obj.get("attrs")
+        && !attrs.is_object()
+    {
+        return Err(Error::Type(format!("{label}.attrs must be an object")));
+    }
+    Ok(val.clone())
+}
+
+fn parse_optional_structure(obj: &tarnish::json::Map, label: &str) -> Result<bool> {
+    match obj.get("structure") {
+        None => Ok(false),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| Error::Type(format!("{label}.structure must be a boolean"))),
+    }
 }
 
 /// A matched-slice precondition attached to an update batch.
@@ -81,10 +120,10 @@ impl MatchCheck {
             .first()
             .ok_or_else(|| Error::Range("match entry ids must be non-empty".into()))?;
         let first_id = ElementId::new(first.bunch_id.clone(), first.counter);
-        let slice = obj
+        let slice_val = obj
             .get("slice")
-            .ok_or_else(|| Error::Type("match entry missing slice".into()))?
-            .clone();
+            .ok_or_else(|| Error::Type("match entry missing slice".into()))?;
+        let slice = validate_slice_json(slice_val, "match.slice")?;
         Ok(Self {
             first_id,
             target_ids,
@@ -159,7 +198,10 @@ impl ReplaceRange {
                         .ok_or_else(|| Error::Type("delete range missing headInclId".into()))?,
                 )?;
                 let target_ids = parse_target_runs(obj.get("targetIds"))?;
-                let expected = obj.get("expected").cloned();
+                let expected = match obj.get("expected") {
+                    None => None,
+                    Some(v) => Some(validate_slice_json(v, "delete range expected")?),
+                };
                 Ok(Self::Delete {
                     anchor_id,
                     head_incl_id,
@@ -181,7 +223,10 @@ impl ReplaceRange {
                         .ok_or_else(|| Error::Type("replace range missing newId".into()))?,
                 )?;
                 let target_ids = parse_target_runs(obj.get("targetIds"))?;
-                let expected = obj.get("expected").cloned();
+                let expected = match obj.get("expected") {
+                    None => None,
+                    Some(v) => Some(validate_slice_json(v, "replace range expected")?),
+                };
                 Ok(Self::Replace {
                     anchor_id,
                     head_incl_id,
@@ -297,9 +342,7 @@ impl Update {
             .ok_or_else(|| Error::Type("update must be an object".into()))?;
 
         let mut matches = Vec::new();
-        if let Some(match_val) = obj.get("matches")
-            && !match_val.is_null()
-        {
+        if let Some(match_val) = obj.get("matches") {
             let arr = match_val
                 .as_array()
                 .ok_or_else(|| Error::Type("update.matches must be an array".into()))?;
@@ -320,22 +363,23 @@ impl Update {
                     .get("range")
                     .ok_or_else(|| Error::Type("replace update missing range".into()))?;
                 let range = ReplaceRange::from_json(range_val)?;
-                let intent = obj.get("intent").and_then(Value::as_str);
-                let direction = if intent == Some("before") {
-                    Direction::Backwards
-                } else {
-                    Direction::Forwards
+                let (direction, replace_kind) = match obj.get("intent") {
+                    None => (Direction::Forwards, ReplaceKind::Normal),
+                    Some(v) => match v.as_str() {
+                        Some("before") => (Direction::Backwards, ReplaceKind::Normal),
+                        Some("retype") => (Direction::Forwards, ReplaceKind::Retype),
+                        _ => {
+                            return Err(Error::Type(
+                                "replace.intent must be \"before\" or \"retype\"".into(),
+                            ));
+                        }
+                    },
                 };
-                let replace_kind = if intent == Some("retype") {
-                    ReplaceKind::Retype
-                } else {
-                    ReplaceKind::Normal
+                let slice = match obj.get("slice") {
+                    None => None,
+                    Some(v) => Some(validate_slice_json(v, "replace.slice")?),
                 };
-                let slice = obj.get("slice").filter(|v| !v.is_null()).cloned();
-                let structure = obj
-                    .get("structure")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                let structure = parse_optional_structure(obj, "replace")?;
                 UpdateKind::Replace {
                     range,
                     direction,
@@ -353,20 +397,24 @@ impl Update {
                     .ok_or_else(|| Error::Type("replaceAround missing rightRange".into()))?;
                 let left_range = ReplaceRange::from_json(left_val)?;
                 let right_range = ReplaceRange::from_json(right_val)?;
-                let replace_kind = if obj.get("intent").and_then(Value::as_str) == Some("retype") {
-                    ReplaceKind::Retype
-                } else {
-                    ReplaceKind::Normal
+                let replace_kind = match obj.get("intent") {
+                    None => ReplaceKind::Normal,
+                    Some(v) if v.as_str() == Some("retype") => ReplaceKind::Retype,
+                    Some(_) => {
+                        return Err(Error::Type(
+                            "replaceAround.intent must be \"retype\"".into(),
+                        ));
+                    }
                 };
-                let slice = obj.get("slice").filter(|v| !v.is_null()).cloned();
+                let slice = match obj.get("slice") {
+                    None => None,
+                    Some(v) => Some(validate_slice_json(v, "replaceAround.slice")?),
+                };
                 let insert_val = obj
                     .get("insert")
                     .ok_or_else(|| Error::Type("replaceAround missing insert".into()))?;
                 let insert = id_list::value_to_usize(insert_val, "replaceAround.insert")?;
-                let structure = obj
-                    .get("structure")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                let structure = parse_optional_structure(obj, "replaceAround")?;
                 UpdateKind::ReplaceAround {
                     left_range,
                     right_range,
@@ -382,14 +430,15 @@ impl Update {
                         .ok_or_else(|| Error::Type("changeMark missing fromId".into()))?,
                 )?;
                 let to_id = match obj.get("toId") {
-                    None | Some(Value::Null) => None,
+                    None => return Err(Error::Type("changeMark missing toId".into())),
+                    Some(Value::Null) => None,
                     Some(v) => Some(ElementId::from_json(v)?),
                 };
                 let target_ids = parse_target_runs(obj.get("targetIds"))?;
-                let mark = obj
+                let mark_val = obj
                     .get("mark")
-                    .ok_or_else(|| Error::Type("changeMark missing mark".into()))?
-                    .clone();
+                    .ok_or_else(|| Error::Type("changeMark missing mark".into()))?;
+                let mark = validate_mark_json(mark_val, "changeMark.mark")?;
                 let op = match obj.get("action").and_then(Value::as_str) {
                     Some("add") => MarkOp::Add,
                     Some("remove") => MarkOp::Remove,
@@ -408,10 +457,10 @@ impl Update {
                     obj.get("elementId")
                         .ok_or_else(|| Error::Type("changeNodeMark missing elementId".into()))?,
                 )?;
-                let mark = obj
+                let mark_val = obj
                     .get("mark")
-                    .ok_or_else(|| Error::Type("changeNodeMark missing mark".into()))?
-                    .clone();
+                    .ok_or_else(|| Error::Type("changeNodeMark missing mark".into()))?;
+                let mark = validate_mark_json(mark_val, "changeNodeMark.mark")?;
                 let op = match obj.get("action").and_then(Value::as_str) {
                     Some("add") => MarkOp::Add,
                     Some("remove") => MarkOp::Remove,
