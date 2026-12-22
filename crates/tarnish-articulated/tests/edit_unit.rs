@@ -1083,6 +1083,16 @@ fn enforces_inline_xml_parity_retype_guards_union_defaults_and_strict_update_par
         json::json!({ "type": "replace", "range": { "type": "empty", "anchorId": null }, "structure": "yes" }),
         json::json!({ "type": "replace", "range": { "type": "empty", "anchorId": null }, "slice": null }),
         json::json!({ "type": "replace", "range": { "type": "empty", "anchorId": null }, "matches": null }),
+        json::json!({ "type": "replace", "range": { "type": "empty", "anchorId": null } }),
+        json::json!({
+            "type": "replace",
+            "range": {
+                "type": "insert",
+                "anchorId": null,
+                "newId": { "bunchId": "b.0", "counter": 0 }
+            },
+            "slice": {}
+        }),
         json::json!({
             "type": "replace",
             "range": {
@@ -1099,4 +1109,140 @@ fn enforces_inline_xml_parity_retype_guards_union_defaults_and_strict_update_par
             "expected Update::from_json to reject {bad_update}"
         );
     }
+}
+
+#[test]
+fn streaming_xml_from_json_matches_node_from_json_on_edge_cases() {
+    let mut nodes = tarnish::json::Map::new();
+    nodes.insert("doc".into(), json::json!({ "content": "block+" }));
+    nodes.insert(
+        "paragraph".into(),
+        json::json!({ "group": "block", "content": "inline*" }),
+    );
+    nodes.insert(
+        "heading".into(),
+        json::json!({
+            "group": "block",
+            "content": "inline*",
+            "attrs": { "level": { "default": 1, "validate": "number" } }
+        }),
+    );
+    nodes.insert("hr".into(), json::json!({ "group": "block" }));
+    nodes.insert("text".into(), json::json!({ "group": "inline" }));
+
+    let mut marks = tarnish::json::Map::new();
+    marks.insert("bold".into(), json::json!({}));
+    marks.insert("code".into(), json::json!({ "excludes": "_" }));
+
+    let schema = tarnish::Schema::new(
+        tarnish::SchemaSpec::from_json(&json::json!({
+            "nodes": nodes,
+            "marks": marks
+        }))
+        .expect("parse schema spec"),
+    )
+    .expect("compile schema");
+    let xml_opts = tarnish_articulated::XmlOptions::default();
+
+    // 1. Huge unvalidated id_list length returns Err cleanly without OOM/panic.
+    let small_doc = json::json!({
+        "type": "doc",
+        "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "a" }] }]
+    });
+    let huge_ids = tarnish_articulated::IdList::from_compact_json_str(
+        r#"{"bunchIds":["a"],"signedCounts":[1000000000000],"startCounterDeltas":[],"startCounterValues":[]}"#,
+    )
+    .expect("parse huge id list");
+    assert!(
+        tarnish_articulated::to_xml_from_json(&schema, &small_doc, &huge_ids, &xml_opts).is_err()
+    );
+
+    // 2. Adjacent equal-mark text nodes merge so split `]]>` escapes identically to Node::from_json + to_xml.
+    let cdata_doc = json::json!({
+        "type": "doc",
+        "content": [{
+            "type": "paragraph",
+            "content": [
+                { "type": "text", "text": "]]" },
+                { "type": "text", "text": ">" }
+            ]
+        }]
+    });
+    let cdata_ids = tarnish_articulated::IdList::from_compact_json_str(
+        r#"{"bunchIds":["a"],"signedCounts":[5],"startCounterDeltas":[],"startCounterValues":[]}"#,
+    )
+    .expect("parse ids");
+    let parsed_doc = tarnish::Node::from_json(&schema, &cdata_doc).expect("from_json");
+    let via_node = tarnish_articulated::to_xml(&parsed_doc, &cdata_ids, &xml_opts).expect("to_xml");
+    let via_stream =
+        tarnish_articulated::to_xml_from_json(&schema, &cdata_doc, &cdata_ids, &xml_opts)
+            .expect("to_xml_from_json");
+    assert_eq!(via_stream, via_node);
+    assert!(via_stream.contains("]]&gt;"));
+
+    // 3. AttributeSpec::validate (Validate::Types) is enforced identically to Node::from_json.
+    let bad_attr_doc = json::json!({
+        "type": "doc",
+        "content": [{
+            "type": "heading",
+            "attrs": { "level": "not-a-number" },
+            "content": [{ "type": "text", "text": "hi" }]
+        }]
+    });
+    let ids4 = tarnish_articulated::IdList::from_compact_json_str(
+        r#"{"bunchIds":["a"],"signedCounts":[4],"startCounterDeltas":[],"startCounterValues":[]}"#,
+    )
+    .expect("parse ids");
+    assert!(tarnish::Node::from_json(&schema, &bad_attr_doc).is_err());
+    assert!(
+        tarnish_articulated::to_xml_from_json(&schema, &bad_attr_doc, &ids4, &xml_opts).is_err()
+    );
+
+    // 4. Marks preserve order/rank parity with Node::from_json without excludes filtering, and root marks are validated.
+    let marks_doc = json::json!({
+        "type": "doc",
+        "content": [{
+            "type": "paragraph",
+            "content": [{
+                "type": "text",
+                "text": "x",
+                "marks": [{ "type": "bold" }, { "type": "code" }]
+            }]
+        }]
+    });
+    let ids3 = tarnish_articulated::IdList::from_compact_json_str(
+        r#"{"bunchIds":["a"],"signedCounts":[3],"startCounterDeltas":[],"startCounterValues":[]}"#,
+    )
+    .expect("parse ids");
+    let parsed_marks = tarnish::Node::from_json(&schema, &marks_doc).expect("from_json marks");
+    assert_eq!(
+        tarnish_articulated::to_xml_from_json(&schema, &marks_doc, &ids3, &xml_opts)
+            .expect("stream marks"),
+        tarnish_articulated::to_xml(&parsed_marks, &ids3, &xml_opts).expect("node marks")
+    );
+    let bad_root_marks = json::json!({
+        "type": "doc",
+        "marks": [{ "type": "nonexistent" }],
+        "content": []
+    });
+    let empty_ids = tarnish_articulated::IdList::from_compact_json_str(
+        r#"{"bunchIds":[],"signedCounts":[],"startCounterDeltas":[],"startCounterValues":[]}"#,
+    )
+    .expect("parse empty ids");
+    assert!(
+        tarnish_articulated::to_xml_from_json(&schema, &bad_root_marks, &empty_ids, &xml_opts)
+            .is_err()
+    );
+
+    // 5. Invalid leaf content is rejected identically to Node::from_json.
+    let bad_leaf = json::json!({
+        "type": "doc",
+        "content": [{ "type": "hr", "content": "not-an-array" }]
+    });
+    let ids1 = tarnish_articulated::IdList::from_compact_json_str(
+        r#"{"bunchIds":["a"],"signedCounts":[1],"startCounterDeltas":[],"startCounterValues":[]}"#,
+    )
+    .expect("parse ids");
+    assert!(tarnish::Node::from_json(&schema, &bad_leaf).is_err());
+    assert!(tarnish_articulated::to_xml_from_json(&schema, &bad_leaf, &ids1, &xml_opts).is_err());
 }

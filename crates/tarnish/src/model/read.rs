@@ -4,7 +4,8 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use super::attrs::{Computed, PropertyRef};
+use super::attrs::Computed;
+pub use super::attrs::PropertyRef;
 use super::fields::field_count;
 use super::schema::Schema;
 use crate::chunk::{

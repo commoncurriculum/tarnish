@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::compare_deep::deep_equal;
-use super::read::{AttrKeys, Given, Keys, Property};
+use super::read::{AttrKeys, Given, Json, Keys, Property};
 use crate::chunk::{Builder, Chunk, EMPTY_OBJECT, JsonView, Kind, ValueRef};
 use crate::js::TypeOf;
 use crate::json::{EMPTY, Key, Map, Value};
@@ -139,7 +139,7 @@ pub(crate) enum Computed<'g> {
 
 /// A [`Property`] or a [`Value`], borrowed, as an attribute's value.
 #[derive(Clone, Copy)]
-pub(crate) enum PropertyRef<'v> {
+pub enum PropertyRef<'v> {
     Text(&'v str),
     Value(&'v Value),
 }
@@ -342,6 +342,50 @@ impl AttrSet {
         Ok(())
     }
 
+    /// Resolve and validate JSON `attrs` with the exact semantics of `Node::from_json` /
+    /// `Mark::from_json`, then invoke `emit(name, value)` in ascending key order for each
+    /// resolved attribute whose value differs from its schema default (or has no default).
+    pub fn visit_non_default_json_attrs<'s, 'j, J: Json<'j>>(
+        &'s self,
+        attrs: Option<J>,
+        mut emit: impl FnMut(&'s str, PropertyRef<'_>),
+    ) -> Result<()> {
+        let given = attrs.map_or(Given::Falsy(Value::Null), |attrs| attrs.attrs(self.names()));
+        let computed = self.resolve(&given)?;
+        self.check_computed(&computed)?;
+        let Computed::Values(values) = computed else {
+            return Ok(());
+        };
+        let mut first: Option<(&'s str, PropertyRef<'_>)> = None;
+        let mut many: Vec<(&'s str, PropertyRef<'_>)> = Vec::new();
+        for (((_, value_opt), name), attr) in values.into_iter().zip(&self.names).zip(&self.attrs) {
+            let Some(prop_ref) = value_opt else {
+                continue;
+            };
+            if matches!(&attr.default, AttributeDefault::Value(def) if prop_ref_eq_value(prop_ref, def))
+            {
+                continue;
+            }
+            if !many.is_empty() {
+                many.push((name.as_str(), prop_ref));
+            } else if let Some(prev) = first.take() {
+                many.push(prev);
+                many.push((name.as_str(), prop_ref));
+            } else {
+                first = Some((name.as_str(), prop_ref));
+            }
+        }
+        if let Some((name, prop_ref)) = first {
+            emit(name, prop_ref);
+        } else if !many.is_empty() {
+            many.sort_unstable_by(|left, right| left.0.cmp(right.0));
+            for (name, prop_ref) in many {
+                emit(name, prop_ref);
+            }
+        }
+        Ok(())
+    }
+
     /// The keys of the attributes written for what [`resolve`](Self::resolve) computed.
     pub fn keys<'g>(&'g self, computed: &'g Computed<'g>) -> AttrKeys<'g> {
         AttrKeys(match computed {
@@ -458,4 +502,13 @@ fn defaults(names: &[Key], attrs: &[Attribute]) -> Option<Map> {
         }
     }
     Some(defaults)
+}
+
+#[inline]
+fn prop_ref_eq_value(prop_ref: PropertyRef<'_>, default: &Value) -> bool {
+    match (prop_ref, default) {
+        (PropertyRef::Text(s), Value::String(d)) => s == d.as_str(),
+        (PropertyRef::Value(v), d) => v == d,
+        _ => false,
+    }
 }

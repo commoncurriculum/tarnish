@@ -504,6 +504,16 @@ impl<'s> NodeType<'s> {
         &self.data().spec
     }
 
+    /// Resolve and validate JSON `attrs` with `Node::from_json` semantics, invoking `emit` in
+    /// ascending key order for each non-default attribute.
+    pub fn visit_non_default_json_attrs<'j, J: super::read::Json<'j>>(
+        &self,
+        attrs: Option<J>,
+        emit: impl FnMut(&'s str, super::read::PropertyRef<'_>),
+    ) -> Result<()> {
+        self.data().attrs.visit_non_default_json_attrs(attrs, emit)
+    }
+
     pub fn groups(&self) -> &'s [String] {
         &self.data().groups
     }
@@ -795,6 +805,16 @@ impl<'s> MarkType<'s> {
 
     pub fn spec(&self) -> &'s MarkSpec {
         &self.data().spec
+    }
+
+    /// Resolve and validate JSON `attrs` with `Mark::from_json` semantics, invoking `emit` in
+    /// ascending key order for each non-default attribute.
+    pub fn visit_non_default_json_attrs<'j, J: super::read::Json<'j>>(
+        &self,
+        attrs: Option<J>,
+        emit: impl FnMut(&'s str, super::read::PropertyRef<'_>),
+    ) -> Result<()> {
+        self.data().attrs.visit_non_default_json_attrs(attrs, emit)
     }
 
     pub fn default_attrs(&self) -> Option<&'s Map> {

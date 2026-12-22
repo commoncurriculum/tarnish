@@ -62,9 +62,10 @@ fn validate_slice_json(val: &Value, label: &str) -> Result<Value> {
     let obj = val
         .as_object()
         .ok_or_else(|| Error::Type(format!("{label} must be an object")))?;
-    if let Some(content) = obj.get("content")
-        && !content.is_array()
-    {
+    let Some(content) = obj.get("content") else {
+        return Err(Error::Type(format!("{label}.content must be an array")));
+    };
+    if !content.is_array() {
         return Err(Error::Type(format!("{label}.content must be an array")));
     }
     if let Some(open_start) = obj.get("openStart") {
@@ -363,6 +364,9 @@ impl Update {
                     .get("range")
                     .ok_or_else(|| Error::Type("replace update missing range".into()))?;
                 let range = ReplaceRange::from_json(range_val)?;
+                if matches!(range, ReplaceRange::Empty { .. }) {
+                    return Err(Error::Type("replace.range.type cannot be \"empty\"".into()));
+                }
                 let (direction, replace_kind) = match obj.get("intent") {
                     None => (Direction::Forwards, ReplaceKind::Normal),
                     Some(v) => match v.as_str() {

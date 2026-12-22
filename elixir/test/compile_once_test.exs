@@ -893,6 +893,93 @@ defmodule Tarnish.CompileOnceTest do
     assert {:ok, ^handle_xml} = Tarnish.Articulated.to_xml(engine, doc, state)
     assert [{:ok, ^handle_xml}] = Tarnish.Articulated.to_xml_batch(engine, [{doc, state}])
 
+    # Huge unvalidated signedCounts returns {:error, _} cleanly without OOM.
+    huge_state =
+      Jason.encode!(%{
+        bunchIds: ["base.0"],
+        signedCounts: [1_000_000_000_000],
+        startCounterDeltas: [],
+        startCounterValues: []
+      })
+
+    assert {:error, _} = Tarnish.Articulated.to_xml(engine, doc, huge_state)
+
+    # Split `]]>` across adjacent equal-mark text nodes escapes identically to doc_to_xml,
+    # and atom vs binary mark attrs coalesce identically to doc_to_xml.
+    edge_doc = %{
+      "type" => "doc",
+      "content" => [
+        %{
+          "type" => "card",
+          "attrs" => %{"isPublic" => true},
+          "content" => [
+            %{
+              "type" => "cardTitle",
+              "attrs" => %{"color" => "red"},
+              "content" => [
+                %{"type" => "text", "text" => "]]"},
+                %{"type" => "text", "text" => ">"}
+              ]
+            },
+            %{
+              "type" => "paragraph",
+              "content" => [
+                %{
+                  "type" => "text",
+                  "text" => "a",
+                  "marks" => [%{"type" => "highlight", "attrs" => %{"color" => :yellow}}]
+                },
+                %{
+                  "type" => "text",
+                  "text" => "b",
+                  "marks" => [%{"type" => "highlight", "attrs" => %{"color" => "yellow"}}]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+
+    edge_state =
+      Jason.encode!(%{
+        bunchIds: ["base.0"],
+        signedCounts: [11],
+        startCounterDeltas: [],
+        startCounterValues: []
+      })
+
+    assert {:ok, edge_handle} = Tarnish.Articulated.open(engine, edge_doc, edge_state)
+    assert {:ok, edge_handle_xml} = Tarnish.Articulated.doc_to_xml(engine, edge_handle)
+    assert {:ok, ^edge_handle_xml} = Tarnish.Articulated.to_xml(engine, edge_doc, edge_state)
+    assert edge_handle_xml =~ "]]&gt;"
+    assert edge_handle_xml =~ ~s(<highlight color="yellow">ab</highlight>)
+
+    # Non-JSON term inside attrs of an attr-less node is rejected identically to open/3.
+    bad_attr_doc = %{
+      "type" => "doc",
+      "content" => [
+        %{
+          "type" => "card",
+          "attrs" => %{"isPublic" => true},
+          "content" => [
+            %{
+              "type" => "cardTitle",
+              "attrs" => %{"color" => "red"},
+              "content" => [%{"type" => "text", "text" => "T"}]
+            },
+            %{
+              "type" => "paragraph",
+              "attrs" => %{"x" => {:not_json}},
+              "content" => [%{"type" => "text", "text" => "hi"}]
+            }
+          ]
+        }
+      ]
+    }
+
+    assert {:error, _} = Tarnish.Articulated.to_xml(engine, bad_attr_doc, edge_state)
+
     # Passing keyword opts in the skip_first (5th) arg fails loudly instead of silently dropping opts.
     assert_raise FunctionClauseError, fn ->
       Tarnish.Articulated.apply_updates_with_children_html(

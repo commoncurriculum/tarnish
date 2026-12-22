@@ -7,9 +7,9 @@
 use std::borrow::Cow;
 
 use tarnish::js::stack;
-use tarnish::json::{Key, Value};
-use tarnish::model::read::{Given, Json, Property};
-use tarnish::{AttributeDefault, AttributeSpec, Error, NodeType, Result, Schema, Whitespace, json};
+use tarnish::json::Value;
+use tarnish::model::read::{Json, PropertyRef};
+use tarnish::{Error, NodeType, Result, Schema, Whitespace, json};
 
 use crate::id_list::IdList;
 use crate::xml::{
@@ -18,66 +18,56 @@ use crate::xml::{
     write_xml_attribute,
 };
 
-#[derive(Clone, Debug, PartialEq)]
-enum AttrVal<'a> {
-    Text(&'a str),
-    Value(Value),
+/// Cap initial output buffer pre-allocation before document length is validated against `id_list`.
+const MAX_INITIAL_XML_CAPACITY: usize = 64 * 1024;
+
+fn write_prop_ref_xml(key: &str, prop_ref: PropertyRef<'_>, out: &mut String) {
+    match prop_ref {
+        PropertyRef::Text(s) => write_xml_attribute(key, s, out),
+        PropertyRef::Value(Value::String(s)) => write_xml_attribute(key, s.as_str(), out),
+        PropertyRef::Value(other) => {
+            let encoded = json::to_string(other);
+            write_xml_attribute(key, &encoded, out);
+        }
+    }
 }
 
-impl<'a> AttrVal<'a> {
-    fn from_property(prop: Property<'a>) -> Self {
-        match prop {
-            Property::Text(s) => Self::Text(s),
-            Property::Value(v) => Self::Value(v),
-        }
-    }
-
-    fn eq_default(&self, default: &Value) -> bool {
-        match (self, default) {
-            (Self::Text(s), Value::String(d)) => *s == d.as_str(),
-            (Self::Value(v), d) => v == d,
-            _ => false,
-        }
-    }
-
-    fn write_xml(&self, key: &str, out: &mut String) {
-        match self {
-            Self::Text(s) => write_xml_attribute(key, s, out),
-            Self::Value(Value::String(s)) => write_xml_attribute(key, s.as_str(), out),
-            Self::Value(other) => {
-                let encoded = json::to_string(other);
-                write_xml_attribute(key, &encoded, out);
-            }
+fn write_value_xml(key: &str, val: &Value, out: &mut String) {
+    match val {
+        Value::String(s) => write_xml_attribute(key, s.as_str(), out),
+        other => {
+            let encoded = json::to_string(other);
+            write_xml_attribute(key, &encoded, out);
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct ResolvedMark<'s, 'j> {
+struct ResolvedMark<'s> {
     rank: usize,
     name: &'s str,
-    attrs: Vec<(&'s str, AttrVal<'j>)>,
+    attrs: Vec<(&'s str, Value)>,
 }
 
 enum InlineItem<'s, 'j, J> {
     Text {
         text: Cow<'j, str>,
         utf16_len: usize,
-        marks: Vec<ResolvedMark<'s, 'j>>,
+        marks: Vec<ResolvedMark<'s>>,
     },
     Node {
         node_type: NodeType<'s>,
         attrs: Option<J>,
         content: Option<J>,
-        marks: Vec<ResolvedMark<'s, 'j>>,
+        marks: Vec<ResolvedMark<'s>>,
     },
 }
 
 /// Serialize a ProseMirror JSON document directly into articulated XML without allocating an
 /// intermediate `tarnish::Node` chunk.
 ///
-/// Validates root type, every node and mark type against `schema`, required attributes, non-empty
-/// text nodes, and exact `id_list.len() == content_size` parity before returning `Ok`.
+/// Validates root type, every node and mark type against `schema`, all schema attribute checks,
+/// non-empty text nodes, and exact `id_list.len() == content_size` parity before returning `Ok`.
 pub fn to_xml_from_json<'s, 'j, J: Json<'j>>(
     schema: &'s Schema,
     root: J,
@@ -88,7 +78,8 @@ pub fn to_xml_from_json<'s, 'j, J: Json<'j>>(
     if fields.iter().all(Option::is_none) && !root.truthy() {
         return Err(Error::Range("Invalid input for Node.fromJSON".into()));
     }
-    let [name_f, _text_f, content_f, _marks_f, attrs_f] = fields;
+    let [name_f, _text_f, content_f, marks_f, attrs_f] = fields;
+    let _ = resolve_marks(schema, marks_f)?;
     let name = name_f.map_or(Ok(Cow::Borrowed("undefined")), Json::string)?;
     let top_type = schema.top_node_type();
     if name.as_ref() != top_type.name() {
@@ -97,7 +88,7 @@ pub fn to_xml_from_json<'s, 'j, J: Json<'j>>(
             top_type.name()
         )));
     }
-    validate_required_attrs(attrs_f, &top_type.spec().attrs)?;
+    top_type.visit_non_default_json_attrs(attrs_f, |_, _| {})?;
 
     let doc_name = top_type.name();
     let Some(content_val) = content_f.filter(|c| c.truthy()) else {
@@ -126,6 +117,7 @@ pub fn to_xml_from_json<'s, 'j, J: Json<'j>>(
 
     let capacity = id_list
         .len()
+        .min(MAX_INITIAL_XML_CAPACITY / ESTIMATED_XML_BYTES_PER_POS)
         .saturating_mul(ESTIMATED_XML_BYTES_PER_POS)
         .max(MIN_XML_BUFFER_BYTES);
     let mut out = String::with_capacity(capacity);
@@ -154,164 +146,33 @@ pub fn to_xml_from_json<'s, 'j, J: Json<'j>>(
     Ok(out)
 }
 
-fn validate_required_attrs<'a, J: Json<'a>>(
-    attrs_f: Option<J>,
-    spec_attrs: &[(String, AttributeSpec)],
-) -> Result<()> {
-    if spec_attrs.is_empty() {
-        return Ok(());
-    }
-    let Some(attrs_val) = attrs_f else {
-        for (key, spec) in spec_attrs {
-            if matches!(spec.default, AttributeDefault::Required) {
-                return Err(Error::Range(format!(
-                    "No value supplied for attribute {key}"
-                )));
-            }
-        }
-        return Ok(());
-    };
-    let has_required = spec_attrs
-        .iter()
-        .any(|(_, spec)| matches!(spec.default, AttributeDefault::Required));
-    if !has_required {
-        return Ok(());
-    }
-    let names: Vec<Key> = spec_attrs
-        .iter()
-        .map(|(k, _)| Key::from(k.as_str()))
-        .collect();
-    let given = attrs_val.attrs(&names);
-    for (idx, (key, spec)) in spec_attrs.iter().enumerate() {
-        if !matches!(spec.default, AttributeDefault::Required) {
-            continue;
-        }
-        let present = match &given {
-            Given::Falsy(_) => false,
-            Given::Object(map) => map.contains_key(key.as_str()),
-            Given::Named(props) => props.get(idx).is_some_and(Option::is_some),
-        };
-        if !present {
-            return Err(Error::Range(format!(
-                "No value supplied for attribute {key}"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn resolve_non_default_attrs<'s, 'j, J: Json<'j>>(
-    attrs_f: Option<J>,
-    spec_attrs: &'s [(String, AttributeSpec)],
-    block_filter: Option<(&str, &XmlOptions)>,
-) -> Result<Vec<(&'s str, AttrVal<'j>)>> {
-    if spec_attrs.is_empty() {
-        return Ok(Vec::new());
-    }
-    let Some(attrs_val) = attrs_f else {
-        for (key, spec) in spec_attrs {
-            if matches!(spec.default, AttributeDefault::Required) {
-                return Err(Error::Range(format!(
-                    "No value supplied for attribute {key}"
-                )));
-            }
-        }
-        return Ok(Vec::new());
-    };
-
-    let names: Vec<Key> = spec_attrs
-        .iter()
-        .map(|(k, _)| Key::from(k.as_str()))
-        .collect();
-    let given = attrs_val.attrs(&names);
-    let mut entries: Vec<(&'s str, AttrVal<'j>)> = Vec::new();
-
-    match given {
-        Given::Falsy(_) => {
-            for (key, spec) in spec_attrs {
-                if matches!(spec.default, AttributeDefault::Required) {
-                    return Err(Error::Range(format!(
-                        "No value supplied for attribute {key}"
-                    )));
-                }
-            }
-        }
-        Given::Object(map) => {
-            for (key, spec) in spec_attrs {
-                let Some(val) = map.get(key.as_str()) else {
-                    if matches!(spec.default, AttributeDefault::Required) {
-                        return Err(Error::Range(format!(
-                            "No value supplied for attribute {key}"
-                        )));
-                    }
-                    continue;
-                };
-                if let Some((node_name, opts)) = block_filter
-                    && (key == "id" || opts.is_managed(node_name, key))
-                {
-                    continue;
-                }
-                if matches!(&spec.default, AttributeDefault::Value(def) if val == def) {
-                    continue;
-                }
-                entries.push((key.as_str(), AttrVal::Value(val.clone())));
-            }
-        }
-        Given::Named(props) => {
-            for ((key, spec), prop_opt) in spec_attrs.iter().zip(props.into_iter()) {
-                let Some(prop) = prop_opt else {
-                    if matches!(spec.default, AttributeDefault::Required) {
-                        return Err(Error::Range(format!(
-                            "No value supplied for attribute {key}"
-                        )));
-                    }
-                    continue;
-                };
-                if let Some((node_name, opts)) = block_filter
-                    && (key == "id" || opts.is_managed(node_name, key))
-                {
-                    continue;
-                }
-                let attr_val = AttrVal::from_property(prop);
-                if matches!(&spec.default, AttributeDefault::Value(def) if attr_val.eq_default(def))
-                {
-                    continue;
-                }
-                entries.push((key.as_str(), attr_val));
-            }
-        }
-    }
-
-    if entries.len() > 1 {
-        entries.sort_unstable_by(|left, right| left.0.cmp(right.0));
-    }
-    Ok(entries)
-}
-
 fn write_json_attrs<'s, 'j, J: Json<'j>>(
+    node_type: &NodeType<'s>,
     attrs_f: Option<J>,
-    spec_attrs: &'s [(String, AttributeSpec)],
     block_filter: Option<(&str, &XmlOptions)>,
     out: &mut String,
 ) -> Result<()> {
-    let entries = resolve_non_default_attrs(attrs_f, spec_attrs, block_filter)?;
-    for (key, val) in entries {
-        val.write_xml(key, out);
-    }
-    Ok(())
+    node_type.visit_non_default_json_attrs(attrs_f, |key, prop_ref| {
+        if let Some((node_name, opts)) = block_filter
+            && (key == "id" || opts.is_managed(node_name, key))
+        {
+            return;
+        }
+        write_prop_ref_xml(key, prop_ref, out);
+    })
 }
 
 fn resolve_marks<'s, 'j, J: Json<'j>>(
     schema: &'s Schema,
     marks_f: Option<J>,
-) -> Result<Vec<ResolvedMark<'s, 'j>>> {
+) -> Result<Vec<ResolvedMark<'s>>> {
     let Some(marks_val) = marks_f.filter(|m| m.truthy()) else {
         return Ok(Vec::new());
     };
     let items = marks_val
         .items()
-        .ok_or_else(|| Error::Range("Invalid mark list in JSON".into()))?;
-    let mut set: Vec<ResolvedMark<'s, 'j>> = Vec::new();
+        .ok_or_else(|| Error::Range("Invalid mark data for Node.fromJSON".into()))?;
+    let mut set: Vec<ResolvedMark<'s>> = Vec::new();
     for item in items {
         if !item.truthy() {
             return Err(Error::Range("Invalid input for Mark.fromJSON".into()));
@@ -321,26 +182,67 @@ fn resolve_marks<'s, 'j, J: Json<'j>>(
         let mark_type = schema
             .mark_type(&name)
             .ok_or_else(|| Error::Range(format!("There is no mark type {name} in this schema")))?;
-        let attrs = resolve_non_default_attrs(attrs_f, &mark_type.spec().attrs, None)?;
-        let next = ResolvedMark {
+        let mut attrs: Vec<(&'s str, Value)> = Vec::new();
+        mark_type.visit_non_default_json_attrs(attrs_f, |key, prop_ref| {
+            let val = match prop_ref {
+                PropertyRef::Text(s) => Value::String(s.into()),
+                PropertyRef::Value(v) => v.clone(),
+            };
+            attrs.push((key, val));
+        })?;
+        set.push(ResolvedMark {
             rank: mark_type.rank(),
             name: mark_type.name(),
             attrs,
-        };
-        if set.contains(&next) {
-            continue;
-        }
-        set.retain(|existing| {
-            schema
-                .mark_type(existing.name)
-                .is_none_or(|existing_type| !mark_type.excludes(&existing_type))
         });
-        set.push(next);
     }
     if set.len() > 1 {
         set.sort_by_key(|m| m.rank);
     }
     Ok(set)
+}
+
+fn validate_ignored_fragment<'s, 'j, J: Json<'j>>(
+    schema: &'s Schema,
+    content_f: Option<J>,
+) -> Result<()> {
+    let Some(content_val) = content_f.filter(|c| c.truthy()) else {
+        return Ok(());
+    };
+    stack::grow(|| validate_ignored_fragment_inner(schema, content_val))
+}
+
+fn validate_ignored_fragment_inner<'s, 'j, J: Json<'j>>(
+    schema: &'s Schema,
+    content_val: J,
+) -> Result<()> {
+    let items = content_val
+        .items()
+        .ok_or_else(|| Error::Range("Invalid input for Fragment.fromJSON".into()))?;
+    for child in items {
+        let fields = child.fields(["type", "text", "content", "marks", "attrs"]);
+        if fields.iter().all(Option::is_none) && !child.truthy() {
+            return Err(Error::Range("Invalid input for Node.fromJSON".into()));
+        }
+        let [name_f, text_f, child_content, marks_f, attrs_f] = fields;
+        let _ = resolve_marks(schema, marks_f)?;
+        let name = name_f.map_or(Ok(Cow::Borrowed("undefined")), Json::string)?;
+        if name.as_ref() == "text" {
+            let text = text_f
+                .and_then(Json::text)
+                .ok_or_else(|| Error::Range("Invalid text node in JSON".into()))?;
+            if text.is_empty() {
+                return Err(Error::Range("Empty text nodes are not allowed".into()));
+            }
+            continue;
+        }
+        validate_ignored_fragment(schema, child_content)?;
+        let node_type = schema
+            .node_type(&name)
+            .ok_or_else(|| Error::Range(format!("Unknown node type: {name}")))?;
+        node_type.visit_non_default_json_attrs(attrs_f, |_, _| {})?;
+    }
+    Ok(())
 }
 
 fn write_block_json<'s, 'j, J: Json<'j>>(
@@ -401,9 +303,10 @@ fn write_block_json_inner<'s, 'j, J: Json<'j>>(
     out.push_str(name);
     write_block_id(pos, id_list, out)?;
     let filter = (!node_type.is_inline()).then_some((name, opts));
-    write_json_attrs(attrs_f, &node_type.spec().attrs, filter, out)?;
+    write_json_attrs(&node_type, attrs_f, filter, out)?;
 
     if node_type.is_leaf() {
+        validate_ignored_fragment(schema, content_f)?;
         out.push_str("/>");
         return Ok(1);
     }
@@ -506,11 +409,22 @@ fn write_inline_json_inner<'s, 'j, J: Json<'j>>(
             } else {
                 text.encode_utf16().count()
             };
-            items.push(InlineItem::Text {
-                text,
-                utf16_len,
-                marks,
-            });
+            if let Some(InlineItem::Text {
+                text: prev_text,
+                utf16_len: prev_len,
+                marks: prev_marks,
+            }) = items.last_mut()
+                && *prev_marks == marks
+            {
+                prev_text.to_mut().push_str(&text);
+                *prev_len += utf16_len;
+            } else {
+                items.push(InlineItem::Text {
+                    text,
+                    utf16_len,
+                    marks,
+                });
+            }
         } else {
             let node_type = schema
                 .node_type(&name)
@@ -534,7 +448,7 @@ fn write_inline_json_inner<'s, 'j, J: Json<'j>>(
         (0, None)
     };
 
-    let mut open: Vec<ResolvedMark<'s, 'j>> = Vec::new();
+    let mut open: Vec<ResolvedMark<'s>> = Vec::new();
     let mut offset = 0usize;
 
     for (idx, item) in items.into_iter().enumerate() {
@@ -556,7 +470,7 @@ fn write_inline_json_inner<'s, 'j, J: Json<'j>>(
                 out.push('<');
                 out.push_str(mark.name);
                 for (k, v) in &mark.attrs {
-                    v.write_xml(k, out);
+                    write_value_xml(k, v, out);
                 }
                 out.push('>');
                 open.push(mark.clone());
@@ -584,8 +498,9 @@ fn write_inline_json_inner<'s, 'j, J: Json<'j>>(
                 let name = node_type.name();
                 out.push('<');
                 out.push_str(name);
-                write_json_attrs(attrs, &node_type.spec().attrs, None, out)?;
+                write_json_attrs(&node_type, attrs, None, out)?;
                 if node_type.is_leaf() {
+                    validate_ignored_fragment(schema, content)?;
                     out.push_str("/>");
                     offset += 1;
                 } else {
