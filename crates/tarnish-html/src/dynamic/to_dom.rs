@@ -486,22 +486,24 @@ impl SpecTemplateKind {
         attrs: &tarnish::Attrs<'a>,
         out: &mut Vec<DomSpec<'a, HtmlNode>>,
     ) -> Result<()> {
-        if let Self::Conditional {
-            attr,
-            equals,
-            then_branch,
-            else_branch,
-        } = self
-        {
-            if match_condition(attrs, attr, equals.as_ref()) {
-                then_branch.render_into(attrs, out)?;
-            } else if let Some(else_b) = else_branch {
-                else_b.render_into(attrs, out)?;
+        stack::grow(|| {
+            if let Self::Conditional {
+                attr,
+                equals,
+                then_branch,
+                else_branch,
+            } = self
+            {
+                if match_condition(attrs, attr, equals.as_ref()) {
+                    then_branch.render_into(attrs, out)?;
+                } else if let Some(else_b) = else_branch {
+                    else_b.render_into(attrs, out)?;
+                }
+                return Ok(());
             }
-            return Ok(());
-        }
-        out.push(self.render(attrs)?);
-        Ok(())
+            out.push(self.render(attrs)?);
+            Ok(())
+        })
     }
 
     fn render_inner<'a>(&self, attrs: &tarnish::Attrs<'a>) -> Result<DomSpec<'a, HtmlNode>> {

@@ -435,39 +435,41 @@ impl CompiledSchema {
     }
 
     fn summarize_types(&self) -> TypeSummary {
-        let mut summary = TypeSummary::default();
-        if !self.types.is_empty() {
-            for &kind in &self.types {
-                summary.record_type(kind);
+        stack::grow(|| {
+            let mut summary = TypeSummary::default();
+            if !self.types.is_empty() {
+                for &kind in &self.types {
+                    summary.record_type(kind);
+                }
+                return summary;
             }
-            return summary;
-        }
-        if let Some(const_val) = &self.const_value {
-            summary.record_type(JsonType::of_value(const_val));
-            return summary;
-        }
-        if let Some(enum_vals) = &self.enum_values {
-            for val in enum_vals {
-                summary.record_type(JsonType::of_value(val));
+            if let Some(const_val) = &self.const_value {
+                summary.record_type(JsonType::of_value(const_val));
+                return summary;
             }
-            return summary;
-        }
-        if let Some(branches) = self.any_of.as_deref().or(self.one_of.as_deref()) {
-            for branch in branches {
-                summary.merge(branch.summarize_types());
+            if let Some(enum_vals) = &self.enum_values {
+                for val in enum_vals {
+                    summary.record_type(JsonType::of_value(val));
+                }
+                return summary;
             }
-            return summary;
-        }
-        if let Some(branches) = &self.all_of {
-            for branch in branches {
-                let sub = branch.summarize_types();
-                if sub.has_string || sub.has_non_string_value {
-                    return sub;
+            if let Some(branches) = self.any_of.as_deref().or(self.one_of.as_deref()) {
+                for branch in branches {
+                    summary.merge(branch.summarize_types());
+                }
+                return summary;
+            }
+            if let Some(branches) = &self.all_of {
+                for branch in branches {
+                    let sub = branch.summarize_types();
+                    if sub.has_string || sub.has_non_string_value {
+                        return sub;
+                    }
                 }
             }
-        }
-        summary.unconstrained = true;
-        summary
+            summary.unconstrained = true;
+            summary
+        })
     }
 
     /// Validate `value` against this schema, returning a structured [`ValidationError`] on failure.
