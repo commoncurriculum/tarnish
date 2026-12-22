@@ -62,6 +62,7 @@
 #![forbid(unsafe_code)]
 
 mod dom;
+pub mod dynamic;
 mod element;
 mod interface;
 pub mod names;
@@ -73,6 +74,7 @@ mod tree;
 mod write;
 
 pub use dom::{HtmlDom, HtmlNode};
+pub use dynamic::DynamicHtml;
 pub use write::HtmlWriter;
 
 use tarnish::dom::{DomParser, DomSerializer, ParseOptions};
@@ -106,8 +108,16 @@ pub fn to_html(
     serializer: &DomSerializer<HtmlNode>,
     fragment: &Fragment<'static>,
 ) -> Result<String> {
+    to_html_from(serializer, fragment, 0)
+}
+
+pub fn to_html_from(
+    serializer: &DomSerializer<HtmlNode>,
+    fragment: &Fragment<'static>,
+    skip: usize,
+) -> Result<String> {
     let mut writer = HtmlWriter::new();
-    serializer.write_fragment(fragment, &mut writer)?;
+    serializer.write_fragment_from(fragment, skip, &mut writer)?;
     Ok(writer.finish())
 }
 

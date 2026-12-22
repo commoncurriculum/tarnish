@@ -15,7 +15,7 @@ use tarnish::js::{self, WrittenNumber};
 use tarnish::json::{self, Key, Map, Number, Value};
 use tarnish::model::read::{self, AttrKeys, Given, Property, ReadMark, ReadNode};
 
-use crate::term::{MapEntries, Unread};
+use crate::term::{MapEntries, ReadMode, Unread};
 
 rustler::atoms! {
     __struct__,
@@ -23,30 +23,75 @@ rustler::atoms! {
     ordered_object = "Elixir.Jason.OrderedObject",
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShareTracking {
+    Track,
+    Untracked,
+}
+
 /// What `read` makes of the term, read as JSON, while it weighs no more than `weight`. A node
 /// read from a map that isn't what `toJSON` writes for it is flagged.
-pub fn read<'a, T>(
+pub(crate) fn read<'a, T>(
     term: Term<'a>,
     weight: usize,
     read: impl FnOnce(Json<'a, '_>) -> T,
 ) -> Result<T, Unread> {
-    let reading = Reading::new(term, weight);
-    let read = read(Json {
+    let mut left = weight;
+    let mode = if weight == usize::MAX {
+        ReadMode::Unlimited
+    } else {
+        ReadMode::Light
+    };
+    read_with_mode(term, &mut left, mode, read)
+}
+
+/// Like [`read`], updating `left` with the remaining weight even if decoding fails with `NotJson`,
+/// and using `mode` to separate light-scheduler heuristics from dirty hard byte caps.
+pub(crate) fn read_with_mode<'a, T>(
+    term: Term<'a>,
+    left: &mut usize,
+    mode: ReadMode,
+    read: impl FnOnce(Json<'a, '_>) -> T,
+) -> Result<T, Unread> {
+    let reading = Reading::new(term, *left, mode, ShareTracking::Track);
+    let value = read(Json {
         term,
         reading: &reading,
     });
-    reading.outcome(read)
+    *left = reading.left.get();
+    reading.outcome(value)
+}
+
+/// Like [`read_with_mode`], without tracking per-node `Open` frames for `share::json` write-back.
+pub(crate) fn read_untracked_with_mode<'a, T>(
+    term: Term<'a>,
+    left: &mut usize,
+    mode: ReadMode,
+    read: impl FnOnce(Json<'a, '_>) -> T,
+) -> Result<T, Unread> {
+    let reading = Reading::new(term, *left, mode, ShareTracking::Untracked);
+    let value = read(Json {
+        term,
+        reading: &reading,
+    });
+    *left = reading.left.get();
+    reading.outcome(value)
 }
 
 /// [`read`], the term refused when any part of it isn't JSON, read or not, as Jason refuses to
 /// encode it. A read that fails, or that reads a map other than what `toJSON` writes, may leave
 /// parts unread, so the term is then read whole.
-pub fn read_whole<'a, T, E>(
+pub(crate) fn read_whole<'a, T, E>(
     term: Term<'a>,
     weight: usize,
     read: impl FnOnce(Json<'a, '_>) -> Result<T, E>,
 ) -> Result<Result<T, E>, Unread> {
-    let reading = Reading::new(term, weight);
+    let mode = if weight == usize::MAX {
+        ReadMode::Unlimited
+    } else {
+        ReadMode::Light
+    };
+    let reading = Reading::new(term, weight, mode, ShareTracking::Track);
     let json = Json {
         term,
         reading: &reading,
@@ -62,16 +107,17 @@ pub fn read_whole<'a, T, E>(
 /// `Jason.OrderedObject`s, lists, strings, atoms and numbers. A part Jason couldn't encode, and
 /// any map or list past the reading's limit, reads as `null`, the reading being over.
 #[derive(Clone, Copy)]
-pub struct Json<'a, 'r> {
+pub(crate) struct Json<'a, 'r> {
     term: Term<'a>,
     reading: &'r Reading<'a>,
 }
 
-pub struct Reading<'a> {
+pub(crate) struct Reading<'a> {
     refused: Cell<bool>,
     heavy: Cell<bool>,
-    /// Whether the weight it may read is bounded, as a light call's is.
-    bounded: bool,
+    mode: ReadMode,
+    /// Whether to track `Open` frames for `share::json` write-back.
+    track_share: ShareTracking,
     /// The weight left to read.
     left: Cell<usize>,
     /// The maps being read as nodes and marks, innermost last.
@@ -147,11 +193,17 @@ struct GivenAttrs {
 }
 
 impl<'a> Reading<'a> {
-    fn new(term: Term<'a>, weight: usize) -> Reading<'a> {
+    fn new(
+        term: Term<'a>,
+        weight: usize,
+        mode: ReadMode,
+        track_share: ShareTracking,
+    ) -> Reading<'a> {
         Reading {
             refused: Cell::new(false),
             heavy: Cell::new(false),
-            bounded: weight != usize::MAX,
+            mode,
+            track_share,
             left: Cell::new(weight),
             open: RefCell::new(Vec::new()),
             irregular: Cell::new(0),
@@ -160,18 +212,27 @@ impl<'a> Reading<'a> {
         }
     }
 
+    fn light_heuristics(&self) -> bool {
+        self.mode == ReadMode::Light
+    }
+
     /// The binary of a field's name.
+    #[inline]
     fn name(&self, name: &str) -> Term<'a> {
-        match FIELDS.iter().position(|field| *field == name) {
-            Some(index) => self.names[index],
-            None => name.encode(self.names[0].get_env()),
+        match name {
+            "type" => self.names[0],
+            "text" => self.names[1],
+            "content" => self.names[2],
+            "marks" => self.names[3],
+            "attrs" => self.names[4],
+            _ => name.encode(self.names[0].get_env()),
         }
     }
 
-    /// How the reading foresees its weight from the list it is about to read: only a bounded
+    /// How the reading foresees its weight from the list it is about to read: only a light-call
     /// reading does, from the first list it reads, the document's content.
     fn foresight(&self, list: Term<'a>) -> Option<Foresight> {
-        (self.bounded && !self.outer.replace(true)).then(|| Foresight {
+        (self.light_heuristics() && !self.outer.replace(true)).then(|| Foresight {
             count: list.list_length().unwrap_or(0),
             left: self.left.get(),
             read: 0,
@@ -223,16 +284,21 @@ impl<'a> Reading<'a> {
     }
 
     /// Whether an integer past 64 bits may be read: its digits take time in proportion to its
-    /// size, which a bounded reading leaves to an unbounded one.
+    /// size, which a light-scheduler reading leaves to a dirty call.
     fn big_integer(&self) -> bool {
-        if self.bounded {
+        if self.light_heuristics() {
             self.heavy.set(true);
+            false
+        } else {
+            true
         }
-        !self.bounded
     }
 
     /// Counts `weight` more read, `false` once it's more than was left, which ends the reading.
     fn weigh(&self, weight: usize) -> bool {
+        if self.mode == ReadMode::Unlimited {
+            return !self.heavy.get();
+        }
         match self.left.get().checked_sub(weight) {
             Some(left) if !self.heavy.get() => {
                 self.left.set(left);
@@ -290,15 +356,20 @@ impl<'a, 'r> Json<'a, 'r> {
                     None => self.refuse(Kind::Null),
                 }
             }
-            TermType::Integer if !fits_64_bits(term) && !self.reading.big_integer() => Kind::Null,
-            TermType::Integer => match integer(term) {
+            TermType::Integer => match integer_light(term, self.reading) {
                 Some((number, written)) => {
                     if !written {
                         self.reading.irregular();
                     }
                     Kind::Number(number)
                 }
-                None => self.refuse(Kind::Null),
+                None => {
+                    if self.reading.heavy.get() {
+                        Kind::Null
+                    } else {
+                        self.refuse(Kind::Null)
+                    }
+                }
             },
             TermType::Float => match term.decode::<f64>().ok().map(Number::from) {
                 Some(number) => {
@@ -367,7 +438,8 @@ impl<'a, 'r> Json<'a, 'r> {
             TermType::Integer => match key.decode::<i64>() {
                 Ok(integer) => Some(integer.to_string()),
                 Err(_) if self.reading.big_integer() => {
-                    Some(key.decode::<BigInt>().ok()?.to_string())
+                    let digits = key.decode::<BigInt>().ok()?.to_string();
+                    self.reading.weigh(digits.len()).then_some(digits)
                 }
                 Err(_) => None,
             },
@@ -660,6 +732,9 @@ impl<'a> read::Json<'a> for Json<'a, '_> {
     }
 
     fn fields<const N: usize>(self, keys: [&'static str; N]) -> [Option<Self>; N] {
+        if self.reading.track_share != ShareTracking::Track {
+            return self.find(keys).0;
+        }
         let irregular = self.reading.irregular.get();
         let (fields, size) = self.find(keys);
         self.reading.open.borrow_mut().push(Open {
@@ -708,7 +783,9 @@ impl<'a> read::Json<'a> for Json<'a, '_> {
         match self.kind() {
             Kind::Object => {
                 let (values, given) = self.named(names);
-                if let Some(open) = self.reading.open.borrow_mut().last_mut() {
+                if self.reading.track_share == ShareTracking::Track
+                    && let Some(open) = self.reading.open.borrow_mut().last_mut()
+                {
                     open.attrs = Some(given);
                 }
                 Given::Named(values)
@@ -720,6 +797,9 @@ impl<'a> read::Json<'a> for Json<'a, '_> {
 
     /// Flags the node when the map isn't what `toJSON` writes for it.
     fn read_node(self, node: &ReadNode) -> bool {
+        if self.reading.track_share != ShareTracking::Track {
+            return false;
+        }
         let regular = self.reading.close(
             node.fields,
             node.attrs,
@@ -733,6 +813,9 @@ impl<'a> read::Json<'a> for Json<'a, '_> {
     }
 
     fn read_mark(self, mark: &ReadMark) {
+        if self.reading.track_share != ShareTracking::Track {
+            return;
+        }
         let rank = mark.rank;
         let regular = self.reading.close(
             mark.fields,
@@ -750,20 +833,26 @@ impl<'a> read::Json<'a> for Json<'a, '_> {
     }
 }
 
-fn fits_64_bits(term: Term) -> bool {
-    term.decode::<i64>().is_ok() || term.decode::<u64>().is_ok()
-}
-
 /// An integer as JSON reads what Jason writes for it: the nearest double, which past a
 /// double's range is ±Infinity. And whether JavaScript writes it back as the same integer.
-fn integer(term: Term) -> Option<(Number, bool)> {
-    let integer: i128 = match (term.decode::<i64>(), term.decode::<u64>()) {
-        (Ok(integer), _) => integer.into(),
-        (_, Ok(integer)) => integer.into(),
-        _ => {
-            let digits = term.decode::<BigInt>().ok()?.to_string();
-            return Some((Number::from(digits.parse::<f64>().ok()?), false));
+/// Integers outside `i64`/`u64` bounce to a dirty scheduler on bounded calls so a huge
+/// arbitrary-precision integer cannot stall or OOM a normal BEAM scheduler via `enif_term_to_binary`.
+fn integer_light(term: Term, reading: &Reading) -> Option<(Number, bool)> {
+    let integer: i128 = if let Ok(i) = term.decode::<i64>() {
+        i.into()
+    } else if let Ok(u) = term.decode::<u64>() {
+        u.into()
+    } else {
+        if reading.light_heuristics() {
+            reading.heavy.set(true);
+            return None;
         }
+        let big = term.decode::<BigInt>().ok()?;
+        let digits = big.to_string();
+        if !reading.weigh(digits.len()) {
+            return None;
+        }
+        return Some((Number::from(digits.parse::<f64>().ok()?), false));
     };
     let number = Number::from(integer as f64);
     let written =

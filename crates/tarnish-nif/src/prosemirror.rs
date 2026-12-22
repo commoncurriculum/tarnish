@@ -33,35 +33,35 @@ pub struct SchemaResource(pub Schema);
 impl Resource for SchemaResource {}
 
 /// How much a call takes on.
-struct Limits {
+pub(crate) struct Limits {
     /// The weight of the terms read, as [`Reader`] weighs them.
-    read: usize,
+    pub(crate) read: usize,
     /// A document's JSON made, in about the bytes of its external format.
-    write: usize,
+    pub(crate) write: usize,
     /// The positions of a document checked, or read for its text.
-    check: usize,
+    pub(crate) check: usize,
     /// Steps applied, or positions ops span, times the top-level nodes of the document, which a
     /// step copies.
-    apply: usize,
+    pub(crate) apply: usize,
 }
 
 /// A light call's, each about [`LIGHT`]'s time. Reading costs less a unit of weight than
 /// converting does, which [`LIGHT`]'s weight is for.
-const NORMAL: Limits = Limits {
+pub(crate) const NORMAL: Limits = Limits {
     read: 100_000,
     write: 150_000,
     check: 250_000,
     apply: 10_000,
 };
 
-const DIRTY: Limits = Limits {
+pub(crate) const DIRTY: Limits = Limits {
     read: usize::MAX,
     write: usize::MAX,
     check: usize::MAX,
     apply: usize::MAX,
 };
 
-fn within(work: usize, limit: usize) -> Result<(), Unanswered> {
+pub(crate) fn within(work: usize, limit: usize) -> Result<(), Unanswered> {
     match work > limit {
         true => Err(Unanswered::Dirty),
         false => Ok(()),
@@ -69,7 +69,7 @@ fn within(work: usize, limit: usize) -> Result<(), Unanswered> {
 }
 
 /// Why a call has no answer of its own.
-enum Unanswered {
+pub(crate) enum Unanswered {
     /// It has too much work for a normal scheduler.
     Dirty,
     /// A term Jason couldn't encode, or a document ref that isn't one, which raises
@@ -86,7 +86,7 @@ impl From<Unread> for Unanswered {
     }
 }
 
-type Answer<'a> = Result<Term<'a>, Unanswered>;
+pub(crate) type Answer<'a> = Result<Term<'a>, Unanswered>;
 
 /// A call, where a chunk found corrupt, which only a ref tarnish didn't write holds, is a bad
 /// argument, as a ref that doesn't load is.
@@ -100,7 +100,10 @@ fn unless_corrupt<'a>(call: impl FnOnce() -> Answer<'a>) -> Answer<'a> {
 }
 
 /// Makes a call on the caller's scheduler.
-fn normal<'a>(env: Env<'a>, call: impl FnOnce(&Limits) -> Answer<'a>) -> NifResult<Term<'a>> {
+pub(crate) fn normal<'a>(
+    env: Env<'a>,
+    call: impl FnOnce(&Limits) -> Answer<'a>,
+) -> NifResult<Term<'a>> {
     match crate::light(env, || unless_corrupt(|| call(&NORMAL))) {
         Ok(term) => Ok(term),
         Err(Unanswered::Dirty) => Ok(crate::dirty(env)),
@@ -109,7 +112,7 @@ fn normal<'a>(env: Env<'a>, call: impl FnOnce(&Limits) -> Answer<'a>) -> NifResu
 }
 
 /// Makes a call on a dirty scheduler, with no limits.
-fn dirty<'a>(call: impl FnOnce(&Limits) -> Answer<'a>) -> NifResult<Term<'a>> {
+pub(crate) fn dirty<'a>(call: impl FnOnce(&Limits) -> Answer<'a>) -> NifResult<Term<'a>> {
     match unless_corrupt(|| call(&DIRTY)) {
         Ok(term) => Ok(term),
         Err(Unanswered::Dirty) => unreachable!("a dirty call has no limits"),
@@ -286,7 +289,7 @@ fn write_steps<'a>(env: Env<'a>, limits: &Limits, steps: &Value) -> Answer<'a> {
 
 /// Spends a byte of `left` for each byte of the value's text, and a map's or list's item's
 /// worth for each value.
-fn within_size(value: &Value, left: &mut usize) -> Result<(), Unanswered> {
+pub(crate) fn within_size(value: &Value, left: &mut usize) -> Result<(), Unanswered> {
     *left = left.checked_sub(8).ok_or(Unanswered::Dirty)?;
     match value {
         Value::String(text) => *left = left.checked_sub(text.len()).ok_or(Unanswered::Dirty)?,

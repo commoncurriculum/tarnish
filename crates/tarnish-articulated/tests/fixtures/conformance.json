@@ -1,0 +1,7107 @@
+{
+  "schema": {
+    "nodes": {
+      "doc": {
+        "content": "section+"
+      },
+      "section": {
+        "content": "title block*",
+        "attrs": {
+          "id": {
+            "default": null
+          },
+          "color": {
+            "default": null
+          },
+          "owner": {
+            "default": null
+          }
+        }
+      },
+      "title": {
+        "content": "text*",
+        "attrs": {
+          "level": {
+            "default": 1
+          }
+        }
+      },
+      "paragraph": {
+        "content": "inline*",
+        "group": "block",
+        "attrs": {
+          "tags": {
+            "default": []
+          }
+        }
+      },
+      "heading": {
+        "content": "inline*",
+        "group": "block",
+        "attrs": {
+          "level": {
+            "default": 2
+          }
+        }
+      },
+      "note": {
+        "content": "paragraph+",
+        "group": "block"
+      },
+      "pair": {
+        "content": "paragraph paragraph",
+        "group": "block"
+      },
+      "code": {
+        "content": "text*",
+        "marks": "",
+        "group": "block"
+      },
+      "divider": {
+        "group": "block"
+      },
+      "stamp": {
+        "group": "block",
+        "attrs": {
+          "serial": {}
+        }
+      },
+      "text": {
+        "group": "inline"
+      },
+      "mention": {
+        "group": "inline",
+        "inline": true,
+        "attrs": {
+          "id": {
+            "default": null
+          },
+          "name": {
+            "default": ""
+          }
+        }
+      },
+      "footnote": {
+        "content": "text*",
+        "group": "inline",
+        "inline": true
+      }
+    },
+    "marks": {
+      "bold": {},
+      "verbatim": {
+        "excludes": "_"
+      },
+      "highlight": {
+        "attrs": {
+          "color": {
+            "default": "yellow"
+          }
+        }
+      },
+      "comment": {
+        "attrs": {
+          "id": {}
+        }
+      },
+      "link": {
+        "inclusive": false,
+        "attrs": {
+          "href": {},
+          "title": {
+            "default": null
+          }
+        }
+      }
+    }
+  },
+  "xml_cases": [
+    {
+      "name": "rich_attrs_escaping_marks_and_leaf",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": "red",
+              "owner": {
+                "id": "o1",
+                "since": 3
+              }
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": [
+                    "a",
+                    "b"
+                  ]
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Tom & "
+                  },
+                  {
+                    "type": "mention",
+                    "attrs": {
+                      "id": null,
+                      "name": "Ada"
+                    }
+                  },
+                  {
+                    "type": "text",
+                    "text": " <say> "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      },
+                      {
+                        "type": "highlight",
+                        "attrs": {
+                          "color": "blue"
+                        }
+                      }
+                    ],
+                    "text": "hi"
+                  }
+                ]
+              },
+              {
+                "type": "note",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "tags": []
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Inside."
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "divider"
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[41],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "expected_xml": "<doc>\n  <section id=\"base:0\" color=\"red\" owner='{\"id\":\"o1\",\"since\":3}'>\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\" tags='[\"a\",\"b\"]'>Tom &amp; <mention name=\"Ada\"/> &lt;say> <bold><highlight color=\"blue\">hi</highlight></bold></paragraph>\n    <note id=\"base:28\">\n      <paragraph id=\"base:29\">Inside.</paragraph>\n    </note>\n    <divider id=\"base:39\"/>\n  </section>\n</doc>"
+    },
+    {
+      "name": "coalesces_enclosing_marks_across_inline_nodes",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Card",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Card"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "a "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      },
+                      {
+                        "type": "highlight",
+                        "attrs": {
+                          "color": "yellow"
+                        }
+                      }
+                    ],
+                    "text": "b"
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": " c "
+                  },
+                  {
+                    "type": "mention",
+                    "attrs": {
+                      "id": null,
+                      "name": "Ada"
+                    },
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "!"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[18],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Card</title>\n    <paragraph id=\"base:7\"><bold>a <highlight>b</highlight> c <mention name=\"Ada\"/>!</bold></paragraph>\n  </section>\n</doc>"
+    }
+  ],
+  "edit_cases": [
+    {
+      "name": "replace_word_preserving_bold_mark",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "replace",
+        "in": "base:10",
+        "find": "slices",
+        "content": "wedges"
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "wedges"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Draw a pizza cut into 4 <bold>wedges</bold>.</paragraph>\n    <paragraph id=\"base:43\">Share with a partner.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "replace",
+          "range": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 35
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 40
+            },
+            "newId": {
+              "bunchId": "ts_replace_word_preserving_bold_mark_0",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "text",
+                  "marks": [
+                    {
+                      "type": "bold"
+                    }
+                  ],
+                  "text": "slices"
+                }
+              ]
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 35,
+                "count": 6
+              }
+            ]
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "bold"
+                  }
+                ],
+                "text": "wedges"
+              }
+            ]
+          },
+          "structure": false,
+          "matches": [
+            {
+              "ids": [
+                {
+                  "bunchId": "base",
+                  "counter": 35,
+                  "count": 6
+                }
+              ],
+              "slice": {
+                "content": [
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "replace_with_inline_xml_mark",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "replace",
+        "in": "base:43",
+        "find": "partner",
+        "content": "<highlight color=\"green\">friend</highlight>"
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "highlight",
+                        "attrs": {
+                          "color": "green"
+                        }
+                      }
+                    ],
+                    "text": "friend"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Draw a pizza cut into 4 <bold>slices</bold>.</paragraph>\n    <paragraph id=\"base:43\">Share with a <highlight color=\"green\">friend</highlight>.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "replace",
+          "range": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 57
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 63
+            },
+            "newId": {
+              "bunchId": "ts_replace_with_inline_xml_mark_0",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "partner"
+                }
+              ]
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 57,
+                "count": 7
+              }
+            ]
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "highlight",
+                    "attrs": {
+                      "color": "green"
+                    }
+                  }
+                ],
+                "text": "friend"
+              }
+            ]
+          },
+          "structure": false,
+          "matches": [
+            {
+              "ids": [
+                {
+                  "bunchId": "base",
+                  "counter": 57,
+                  "count": 7
+                }
+              ],
+              "slice": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "partner"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "replace_whole_block_without_find",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "replace",
+        "in": "base:10",
+        "content": "Draw a pizza cut into 8 slices."
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 8 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Draw a pizza cut into 8 <bold>slices</bold>.</paragraph>\n    <paragraph id=\"base:43\">Share with a partner.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "replace",
+          "range": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 33
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 33
+            },
+            "newId": {
+              "bunchId": "ts_replace_whole_block_without_find_0",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "4"
+                }
+              ]
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 33,
+                "count": 1
+              }
+            ]
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "text",
+                "text": "8"
+              }
+            ]
+          },
+          "structure": false,
+          "matches": [
+            {
+              "ids": [
+                {
+                  "bunchId": "base",
+                  "counter": 10,
+                  "count": 33
+                }
+              ],
+              "slice": {
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "tags": []
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Draw a pizza cut into 4 "
+                      },
+                      {
+                        "type": "text",
+                        "marks": [
+                          {
+                            "type": "bold"
+                          }
+                        ],
+                        "text": "slices"
+                      },
+                      {
+                        "type": "text",
+                        "text": "."
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "replace_multi_word_diff_preserves_middle_and_marks",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "replace",
+        "in": "base:10",
+        "content": "Bake a pizza sliced into 4 wedges."
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Bake a pizza sliced into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "wedges"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Bake a pizza sliced into 4 <bold>wedges</bold>.</paragraph>\n    <paragraph id=\"base:43\">Share with a partner.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "replace",
+          "range": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 11
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 14
+            },
+            "newId": {
+              "bunchId": "ts_replace_multi_word_diff_preserves_middle_and_marks_0",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Draw"
+                }
+              ]
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 11,
+                "count": 4
+              }
+            ]
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Bake"
+              }
+            ]
+          },
+          "structure": false,
+          "matches": [
+            {
+              "ids": [
+                {
+                  "bunchId": "base",
+                  "counter": 10,
+                  "count": 33
+                }
+              ],
+              "slice": {
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "tags": []
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Draw a pizza cut into 4 "
+                      },
+                      {
+                        "type": "text",
+                        "marks": [
+                          {
+                            "type": "bold"
+                          }
+                        ],
+                        "text": "slices"
+                      },
+                      {
+                        "type": "text",
+                        "text": "."
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "type": "replace",
+          "range": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 24
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 26
+            },
+            "newId": {
+              "bunchId": "ts_replace_multi_word_diff_preserves_middle_and_marks_1",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "cut"
+                }
+              ]
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 24,
+                "count": 3
+              }
+            ]
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "text",
+                "text": "sliced"
+              }
+            ]
+          },
+          "structure": false
+        },
+        {
+          "type": "replace",
+          "range": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 35
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 40
+            },
+            "newId": {
+              "bunchId": "ts_replace_multi_word_diff_preserves_middle_and_marks_2",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "text",
+                  "marks": [
+                    {
+                      "type": "bold"
+                    }
+                  ],
+                  "text": "slices"
+                }
+              ]
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 35,
+                "count": 6
+              }
+            ]
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "bold"
+                  }
+                ],
+                "text": "wedges"
+              }
+            ]
+          },
+          "structure": false
+        }
+      ]
+    },
+    {
+      "name": "replace_refuses_non_text_block_without_find",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "replace",
+        "in": "base:0",
+        "content": "Hi"
+      },
+      "expect_refused": true
+    },
+    {
+      "name": "replace_refuses_missing_find",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "replace",
+        "in": "base:10",
+        "find": "nonexistent",
+        "content": "x"
+      },
+      "expect_refused": true
+    },
+    {
+      "name": "mark_add_in_container",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "mark",
+        "in": "base:0",
+        "find": "partner",
+        "action": "add",
+        "mark": "bold"
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "partner"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Draw a pizza cut into 4 <bold>slices</bold>.</paragraph>\n    <paragraph id=\"base:43\">Share with a <bold>partner</bold>.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "changeMark",
+          "fromId": {
+            "bunchId": "base",
+            "counter": 57
+          },
+          "toId": {
+            "bunchId": "base",
+            "counter": 64
+          },
+          "targetIds": [
+            {
+              "bunchId": "base",
+              "counter": 57,
+              "count": 7
+            }
+          ],
+          "mark": {
+            "type": "bold"
+          },
+          "action": "add",
+          "matches": [
+            {
+              "ids": [
+                {
+                  "bunchId": "base",
+                  "counter": 57,
+                  "count": 7
+                }
+              ],
+              "slice": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "partner"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "mark_add_with_attrs",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "mark",
+        "in": "base:43",
+        "find": "partner",
+        "action": "add",
+        "mark": "highlight",
+        "attrs": [
+          {
+            "name": "color",
+            "value": "pink"
+          }
+        ]
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "highlight",
+                        "attrs": {
+                          "color": "pink"
+                        }
+                      }
+                    ],
+                    "text": "partner"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Draw a pizza cut into 4 <bold>slices</bold>.</paragraph>\n    <paragraph id=\"base:43\">Share with a <highlight color=\"pink\">partner</highlight>.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "changeMark",
+          "fromId": {
+            "bunchId": "base",
+            "counter": 57
+          },
+          "toId": {
+            "bunchId": "base",
+            "counter": 64
+          },
+          "targetIds": [
+            {
+              "bunchId": "base",
+              "counter": 57,
+              "count": 7
+            }
+          ],
+          "mark": {
+            "type": "highlight",
+            "attrs": {
+              "color": "pink"
+            }
+          },
+          "action": "add",
+          "matches": [
+            {
+              "ids": [
+                {
+                  "bunchId": "base",
+                  "counter": 57,
+                  "count": 7
+                }
+              ],
+              "slice": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "partner"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "mark_remove_bold",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "mark",
+        "in": "base:10",
+        "find": "slices",
+        "action": "remove",
+        "mark": "bold"
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 slices."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Draw a pizza cut into 4 slices.</paragraph>\n    <paragraph id=\"base:43\">Share with a partner.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "changeMark",
+          "fromId": {
+            "bunchId": "base",
+            "counter": 35
+          },
+          "toId": {
+            "bunchId": "base",
+            "counter": 41
+          },
+          "targetIds": [
+            {
+              "bunchId": "base",
+              "counter": 35,
+              "count": 6
+            }
+          ],
+          "mark": {
+            "type": "bold"
+          },
+          "action": "remove",
+          "matches": [
+            {
+              "ids": [
+                {
+                  "bunchId": "base",
+                  "counter": 35,
+                  "count": 6
+                }
+              ],
+              "slice": {
+                "content": [
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "mark_refuses_ambiguous_find_without_nth",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "mark",
+        "in": "base:0",
+        "find": "a",
+        "action": "add",
+        "mark": "bold"
+      },
+      "expect_refused": true
+    },
+    {
+      "name": "mark_nth_disambiguates_repeat",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "mark",
+        "in": "base:0",
+        "find": "a",
+        "nth": 2,
+        "action": "add",
+        "mark": "bold"
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Dr"
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "a"
+                  },
+                  {
+                    "type": "text",
+                    "text": "w a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Dr<bold>a</bold>w a pizza cut into 4 <bold>slices</bold>.</paragraph>\n    <paragraph id=\"base:43\">Share with a partner.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "changeMark",
+          "fromId": {
+            "bunchId": "base",
+            "counter": 13
+          },
+          "toId": {
+            "bunchId": "base",
+            "counter": 14
+          },
+          "targetIds": [
+            {
+              "bunchId": "base",
+              "counter": 13,
+              "count": 1
+            }
+          ],
+          "mark": {
+            "type": "bold"
+          },
+          "action": "add",
+          "matches": [
+            {
+              "ids": [
+                {
+                  "bunchId": "base",
+                  "counter": 13,
+                  "count": 1
+                }
+              ],
+              "slice": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "set_retype_paragraph_to_heading_with_level",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "set",
+        "ids": [
+          "base:43"
+        ],
+        "type": "heading",
+        "attrs": [
+          {
+            "name": "level",
+            "value": "3"
+          }
+        ]
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 3
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Draw a pizza cut into 4 <bold>slices</bold>.</paragraph>\n    <heading id=\"ts_set_retype_paragraph_to_heading_with_level_1:0\" level=\"3\">Share with a partner.</heading>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "replaceAround",
+          "intent": "retype",
+          "leftRange": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 43
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 43
+            },
+            "newId": {
+              "bunchId": "ts_set_retype_paragraph_to_heading_with_level_1",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "tags": []
+                  }
+                }
+              ],
+              "openEnd": 1
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 43,
+                "count": 1
+              }
+            ]
+          },
+          "rightRange": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 65
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 65
+            },
+            "newId": {
+              "bunchId": "ts_set_retype_paragraph_to_heading_with_level_0",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "tags": []
+                  }
+                }
+              ],
+              "openStart": 1
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 65,
+                "count": 1
+              }
+            ]
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 3
+                }
+              }
+            ]
+          },
+          "insert": 1,
+          "structure": true
+        }
+      ]
+    },
+    {
+      "name": "set_attrs_on_section",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "set",
+        "ids": [
+          "base:0"
+        ],
+        "attrs": [
+          {
+            "name": "color",
+            "value": "blue"
+          }
+        ]
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": "blue",
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\" color=\"blue\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Draw a pizza cut into 4 <bold>slices</bold>.</paragraph>\n    <paragraph id=\"base:43\">Share with a partner.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "nodeAttr",
+          "elementId": {
+            "bunchId": "base",
+            "counter": 0
+          },
+          "expected": {
+            "value": null
+          },
+          "attr": "color",
+          "value": "blue"
+        }
+      ]
+    },
+    {
+      "name": "insert_after_paragraph",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "insert",
+        "at": "after",
+        "id": "base:10",
+        "content": "<paragraph>Middle step.</paragraph>"
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Middle step."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Draw a pizza cut into 4 <bold>slices</bold>.</paragraph>\n    <paragraph id=\"ts_insert_after_paragraph_0:0\">Middle step.</paragraph>\n    <paragraph id=\"base:43\">Share with a partner.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "replace",
+          "range": {
+            "type": "insert",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 42
+            },
+            "newId": {
+              "bunchId": "ts_insert_after_paragraph_0",
+              "counter": 0
+            }
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Middle step."
+                  }
+                ]
+              }
+            ]
+          },
+          "structure": false
+        }
+      ]
+    },
+    {
+      "name": "insert_before_paragraph",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "insert",
+        "at": "before",
+        "id": "base:10",
+        "content": "<paragraph>First step.</paragraph>"
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "First step."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"ts_insert_before_paragraph_0:0\">First step.</paragraph>\n    <paragraph id=\"base:10\">Draw a pizza cut into 4 <bold>slices</bold>.</paragraph>\n    <paragraph id=\"base:43\">Share with a partner.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "replace",
+          "intent": "before",
+          "range": {
+            "type": "insert",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 10
+            },
+            "newId": {
+              "bunchId": "ts_insert_before_paragraph_0",
+              "counter": 0
+            }
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "First step."
+                  }
+                ]
+              }
+            ]
+          },
+          "structure": false
+        }
+      ]
+    },
+    {
+      "name": "insert_at_end_of_section",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "insert",
+        "at": "end",
+        "id": "base:0",
+        "content": "<paragraph>Last step.</paragraph>"
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Last step."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Draw a pizza cut into 4 <bold>slices</bold>.</paragraph>\n    <paragraph id=\"base:43\">Share with a partner.</paragraph>\n    <paragraph id=\"ts_insert_at_end_of_section_0:0\">Last step.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "replace",
+          "range": {
+            "type": "insert",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 65
+            },
+            "newId": {
+              "bunchId": "ts_insert_at_end_of_section_0",
+              "counter": 0
+            }
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Last step."
+                  }
+                ]
+              }
+            ]
+          },
+          "structure": false
+        }
+      ]
+    },
+    {
+      "name": "insert_at_start_of_section_after_required_title",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "insert",
+        "at": "start",
+        "id": "base:0",
+        "content": "<paragraph>Opening step.</paragraph>"
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Opening step."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"ts_insert_at_start_of_section_after_required_title_0:0\">Opening step.</paragraph>\n    <paragraph id=\"base:10\">Draw a pizza cut into 4 <bold>slices</bold>.</paragraph>\n    <paragraph id=\"base:43\">Share with a partner.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "replace",
+          "range": {
+            "type": "insert",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 9
+            },
+            "newId": {
+              "bunchId": "ts_insert_at_start_of_section_after_required_title_0",
+              "counter": 0
+            }
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Opening step."
+                  }
+                ]
+              }
+            ]
+          },
+          "structure": false
+        }
+      ]
+    },
+    {
+      "name": "insert_refuses_start_on_non_container",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "insert",
+        "at": "start",
+        "id": "base:10",
+        "content": "<paragraph>Nope.</paragraph>"
+      },
+      "expect_refused": true
+    },
+    {
+      "name": "join_two_adjacent_paragraphs_with_separator",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "join",
+        "first": "base:10",
+        "second": "base:43",
+        "separator": " "
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": ". Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Draw a pizza cut into 4 <bold>slices</bold>. Share with a partner.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "replace",
+          "range": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 42
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 43
+            },
+            "newId": {
+              "bunchId": "ts_join_two_adjacent_paragraphs_with_separator_0",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "tags": []
+                  }
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "tags": []
+                  }
+                }
+              ],
+              "openStart": 1,
+              "openEnd": 1
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 42,
+                "count": 2
+              }
+            ]
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "text",
+                "text": " "
+              }
+            ]
+          },
+          "structure": true
+        }
+      ]
+    },
+    {
+      "name": "join_refuses_non_adjacent_blocks",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "join",
+        "first": "base:10",
+        "second": "base:78"
+      },
+      "expect_refused": true
+    },
+    {
+      "name": "split_section_before_second_paragraph",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "split",
+        "before": "base:43",
+        "into": "<section color=\"green\"><title>Part 2</title></section>"
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": null,
+              "color": "green",
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Part 2"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Draw a pizza cut into 4 <bold>slices</bold>.</paragraph>\n  </section>\n  <section id=\"ts_split_section_before_second_paragraph_1:1\" color=\"green\">\n    <title id=\"ts_split_section_before_second_paragraph_1:2\">Part 2</title>\n    <paragraph id=\"base:43\">Share with a partner.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "replaceAround",
+          "leftRange": {
+            "type": "insert",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 42
+            },
+            "newId": {
+              "bunchId": "ts_split_section_before_second_paragraph_1",
+              "counter": 0
+            }
+          },
+          "rightRange": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 66
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 66
+            },
+            "newId": {
+              "bunchId": "ts_split_section_before_second_paragraph_0",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "section",
+                  "attrs": {
+                    "id": "Warm-up",
+                    "color": null,
+                    "owner": null
+                  }
+                }
+              ],
+              "openStart": 1
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 66,
+                "count": 1
+              }
+            ]
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "section",
+                "attrs": {
+                  "id": "Warm-up",
+                  "color": null,
+                  "owner": null
+                }
+              },
+              {
+                "type": "section",
+                "attrs": {
+                  "id": null,
+                  "color": "green",
+                  "owner": null
+                },
+                "content": [
+                  {
+                    "type": "title",
+                    "attrs": {
+                      "level": 1
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Part 2"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "openStart": 1
+          },
+          "insert": 10,
+          "structure": true
+        }
+      ]
+    },
+    {
+      "name": "delete_single_paragraph",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "delete",
+        "ids": [
+          "base:43"
+        ]
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n    <paragraph id=\"base:10\">Draw a pizza cut into 4 <bold>slices</bold>.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "replace",
+          "range": {
+            "type": "delete",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 43
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 65
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "tags": []
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Share with a partner."
+                    }
+                  ]
+                }
+              ]
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 43,
+                "count": 23
+              }
+            ]
+          },
+          "structure": false
+        }
+      ]
+    },
+    {
+      "name": "delete_two_adjacent_paragraphs_coalesced",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "delete",
+        "ids": [
+          "base:10",
+          "base:43"
+        ]
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\">\n    <title id=\"base:1\">Warm-up</title>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "replace",
+          "range": {
+            "type": "delete",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 10
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 65
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "tags": []
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Draw a pizza cut into 4 "
+                    },
+                    {
+                      "type": "text",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ],
+                      "text": "slices"
+                    },
+                    {
+                      "type": "text",
+                      "text": "."
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "tags": []
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Share with a partner."
+                    }
+                  ]
+                }
+              ]
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 10,
+                "count": 56
+              }
+            ]
+          },
+          "structure": false
+        }
+      ]
+    },
+    {
+      "name": "delete_refuses_required_title",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "delete",
+        "ids": [
+          "base:1"
+        ]
+      },
+      "expect_refused": true
+    },
+    {
+      "name": "rewrite_refuses_without_ids",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "rewrite",
+        "content": "<section color=\"gold\"><title>Fresh</title><paragraph>All new.</paragraph></section>"
+      },
+      "expect_refused": true
+    },
+    {
+      "name": "rewrite_in_place_preserving_ids",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit": {
+        "op": "rewrite",
+        "content": "<section id=\"base:0\" color=\"gold\"><title id=\"base:1\">Fresh</title><paragraph id=\"base:10\">Draw a pie.</paragraph><paragraph>Added block.</paragraph></section>"
+      },
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": "gold",
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Fresh"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pie."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Added block."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected_xml": "<doc>\n  <section id=\"base:0\" color=\"gold\">\n    <title id=\"base:1\">Fresh</title>\n    <paragraph id=\"base:10\">Draw a pie.</paragraph>\n    <paragraph id=\"ts_rewrite_in_place_preserving_ids_2:0\">Added block.</paragraph>\n  </section>\n  <section id=\"base:67\">\n    <title id=\"base:68\">Practice</title>\n    <paragraph id=\"base:78\">Page 3.</paragraph>\n  </section>\n</doc>",
+      "ts_updates": [
+        {
+          "type": "nodeAttr",
+          "elementId": {
+            "bunchId": "base",
+            "counter": 0
+          },
+          "expected": {
+            "value": null
+          },
+          "attr": "color",
+          "value": "gold"
+        },
+        {
+          "type": "replace",
+          "range": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 2
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 8
+            },
+            "newId": {
+              "bunchId": "ts_rewrite_in_place_preserving_ids_0",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Warm-up"
+                }
+              ]
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 2,
+                "count": 7
+              }
+            ]
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Fresh"
+              }
+            ]
+          },
+          "structure": false
+        },
+        {
+          "type": "replace",
+          "range": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 18
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 40
+            },
+            "newId": {
+              "bunchId": "ts_rewrite_in_place_preserving_ids_1",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "pizza cut into 4 "
+                },
+                {
+                  "type": "text",
+                  "marks": [
+                    {
+                      "type": "bold"
+                    }
+                  ],
+                  "text": "slices"
+                }
+              ]
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 18,
+                "count": 23
+              }
+            ]
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "text",
+                "text": "pie"
+              }
+            ]
+          },
+          "structure": false
+        },
+        {
+          "type": "replace",
+          "range": {
+            "type": "replace",
+            "anchorId": {
+              "bunchId": "base",
+              "counter": 43
+            },
+            "headInclId": {
+              "bunchId": "base",
+              "counter": 65
+            },
+            "newId": {
+              "bunchId": "ts_rewrite_in_place_preserving_ids_2",
+              "counter": 0
+            },
+            "expected": {
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "tags": []
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Share with a partner."
+                    }
+                  ]
+                }
+              ]
+            },
+            "targetIds": [
+              {
+                "bunchId": "base",
+                "counter": 43,
+                "count": 23
+              }
+            ]
+          },
+          "slice": {
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Added block."
+                  }
+                ]
+              }
+            ]
+          },
+          "structure": false
+        }
+      ]
+    }
+  ],
+  "collab_cases": [
+    {
+      "name": "concurrent_edits_in_different_paragraphs_merge_cleanly",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit_a": {
+        "op": "replace",
+        "in": "base:10",
+        "find": "slices",
+        "content": "wedges"
+      },
+      "edit_b": {
+        "op": "replace",
+        "in": "base:43",
+        "find": "partner",
+        "content": "classmate"
+      },
+      "require_anchor": true,
+      "expect_ok": true,
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "wedges"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a classmate."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "concurrent_insert_and_text_edit_merge_cleanly",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit_a": {
+        "op": "insert",
+        "at": "after",
+        "id": "base:10",
+        "content": "<paragraph>Extra step.</paragraph>"
+      },
+      "edit_b": {
+        "op": "replace",
+        "in": "base:78",
+        "find": "3",
+        "content": "7"
+      },
+      "require_anchor": true,
+      "expect_ok": true,
+      "expected_doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Extra step."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 7."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "concurrent_conflicting_edits_to_same_word_conflict",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit_a": {
+        "op": "replace",
+        "in": "base:10",
+        "find": "slices",
+        "content": "wedges"
+      },
+      "edit_b": {
+        "op": "replace",
+        "in": "base:10",
+        "find": "slices",
+        "content": "pieces"
+      },
+      "require_anchor": true,
+      "expect_ok": false,
+      "expected_doc": null
+    },
+    {
+      "name": "delete_paragraph_then_edit_deleted_paragraph_conflicts",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit_a": {
+        "op": "delete",
+        "ids": [
+          "base:43"
+        ]
+      },
+      "edit_b": {
+        "op": "replace",
+        "in": "base:43",
+        "find": "partner",
+        "content": "friend"
+      },
+      "require_anchor": true,
+      "expect_ok": false,
+      "expected_doc": null
+    },
+    {
+      "name": "retype_block_then_set_attr_on_old_block_conflicts",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Warm-up",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Warm-up"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Draw a pizza cut into 4 "
+                  },
+                  {
+                    "type": "text",
+                    "marks": [
+                      {
+                        "type": "bold"
+                      }
+                    ],
+                    "text": "slices"
+                  },
+                  {
+                    "type": "text",
+                    "text": "."
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Share with a partner."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "attrs": {
+              "id": "Practice",
+              "color": null,
+              "owner": null
+            },
+            "content": [
+              {
+                "type": "title",
+                "attrs": {
+                  "level": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Practice"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "tags": []
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Page 3."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": "{\"bunchIds\":[\"base\"],\"signedCounts\":[88],\"startCounterDeltas\":[],\"startCounterValues\":[]}",
+      "edit_a": {
+        "op": "set",
+        "ids": [
+          "base:43"
+        ],
+        "type": "heading",
+        "attrs": [
+          {
+            "name": "level",
+            "value": "3"
+          }
+        ]
+      },
+      "edit_b": {
+        "op": "set",
+        "ids": [
+          "base:43"
+        ],
+        "type": "heading",
+        "attrs": [
+          {
+            "name": "level",
+            "value": "2"
+          }
+        ]
+      },
+      "require_anchor": true,
+      "expect_ok": false,
+      "expected_doc": null
+    }
+  ]
+}

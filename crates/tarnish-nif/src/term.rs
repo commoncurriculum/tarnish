@@ -16,13 +16,25 @@ use tarnish::{Field, Fields};
 
 use crate::etf::{self, NotJson};
 
+/// Controls whether read-budget enforcement also turns on normal-scheduler early-bounce heuristics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadMode {
+    /// Normal-scheduler light call: enforces read weight and bounces external ETF / BigInt /
+    /// skewed-list foresight heuristics to a dirty scheduler.
+    Light,
+    /// Dirty-scheduler hard cap: enforces cumulative read weight (including external ETF bytes)
+    /// without light-call bounce heuristics.
+    HardCap,
+    /// Unbounded dirty call.
+    Unlimited,
+}
+
 /// Reads terms as the values Jason encodes them as, while they weigh no more than it has left: a
 /// term weighs one, a list or a map one more for each item or entry, and a binary one more for
 /// each byte. What a term weighs keeps roughly in step with how long working on it takes.
 pub struct Reader {
     left: usize,
-    /// Whether the weight it may read is bounded, as a light call's is.
-    bounded: bool,
+    mode: ReadMode,
 }
 
 /// Why a reader gave no value for a term.
@@ -40,10 +52,20 @@ impl From<NotJson> for Unread {
 
 impl Reader {
     pub fn new(weight: usize) -> Reader {
-        Reader {
-            left: weight,
-            bounded: weight != usize::MAX,
-        }
+        let mode = if weight == usize::MAX {
+            ReadMode::Unlimited
+        } else {
+            ReadMode::Light
+        };
+        Reader { left: weight, mode }
+    }
+
+    pub(crate) fn with_mode(weight: usize, mode: ReadMode) -> Reader {
+        Reader { left: weight, mode }
+    }
+
+    pub(crate) fn left(&self) -> usize {
+        self.left
     }
 
     pub fn read(&mut self, term: Term) -> Result<Value, Unread> {
@@ -82,6 +104,9 @@ impl Reader {
     }
 
     fn weigh(&mut self, weight: usize) -> Result<(), Unread> {
+        if self.mode == ReadMode::Unlimited {
+            return Ok(());
+        }
         self.left = self.left.checked_sub(weight).ok_or(Unread::Heavy)?;
         Ok(())
     }
@@ -93,9 +118,9 @@ impl Reader {
     }
 
     /// The VM writes the whole term out before its size is known, however large it is, so a
-    /// bounded reading leaves that to an unbounded one.
+    /// light-scheduler reading leaves that to a dirty call.
     fn external(&mut self, term: Term, slot: &mut Value) -> Result<(), Unread> {
-        if self.bounded {
+        if self.mode == ReadMode::Light {
             return Err(Unread::Heavy);
         }
         let bytes = term.to_binary();

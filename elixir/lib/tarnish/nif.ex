@@ -109,6 +109,75 @@ defmodule Tarnish.NIF do
       def convert(_requests), do: :erlang.nif_error(:nif_not_loaded)
       @doc false
       def convert_light(_request), do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def html_compile(_spec), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def html_schema(_html), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def html_parse(_html, _input), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def html_parse_dirty(_html, _input), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def html_serialize(_html, _doc), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def html_serialize_dirty(_html, _doc), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def html_serialize_batch(_html, _docs), do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_open(_target, _doc, _state), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def articulated_open_dirty(_target, _doc, _state), do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_to_xml(_target, _doc_or_handle, _state, _managed_override),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_to_xml_dirty(_target, _doc_or_handle, _state, _managed_override),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_to_xml_batch(_target, _items, _managed_override),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_updates_from_edit(_target, _doc_or_handle, _state, _edit, _prefix),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_updates_from_edit_dirty(_target, _doc_or_handle, _state, _edit, _prefix),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_updates_from_edit_batch(_target, _items),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_apply_updates(_target, _doc_or_handle, _state, _updates, _opts),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_apply_updates_dirty(_target, _doc_or_handle, _state, _updates, _opts),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_apply_updates_batch(_target, _items, _opts),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_doc_to_html(_target, _handle, _opts),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_doc_to_html_dirty(_target, _handle, _opts),
+        do: :erlang.nif_error(:nif_not_loaded)
+
+      @doc false
+      def articulated_doc_dump(_handle, _raw_json), do: :erlang.nif_error(:nif_not_loaded)
+      @doc false
+      def articulated_doc_dump_dirty(_handle, _raw_json), do: :erlang.nif_error(:nif_not_loaded)
     end
   end
 end

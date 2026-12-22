@@ -22,8 +22,11 @@ parity = []
 [dependencies]
 mimalloc = { version = "0.1", default-features = false, optional = true }
 rayon = "1"
+rustc-hash = "2"
 rustler = { version = "0.38", features = ["big_integer"] }
 tarnish = { path = "../tarnish" }
+tarnish-articulated = { path = "../tarnish-articulated" }
+tarnish-html = { path = "../tarnish-html" }
 
 # musl can't give a library it loads after start the initial-exec thread-locals mimalloc uses by
 # default, and the VM loads a NIF after start.
