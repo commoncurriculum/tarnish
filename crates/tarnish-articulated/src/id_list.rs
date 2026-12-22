@@ -132,6 +132,9 @@ pub struct IdList {
 
 impl IdList {
     pub fn from_compact_json_str(raw: &str) -> Result<Self> {
+        if let Some(parsed) = parse_compact_json_fast(raw.as_bytes()) {
+            return parsed;
+        }
         let val = json::from_str(raw)
             .map_err(|_| Error::Other("invalid articulatedState JSON".into()))?;
         Self::from_compact_value(&val)
@@ -652,6 +655,264 @@ impl ElementIdGenerator {
             .and_then(|num| num.parse::<u64>().ok())
             .is_some_and(|n| n < self.bunch_counter)
     }
+}
+
+fn parse_compact_json_fast(bytes: &[u8]) -> Option<Result<IdList>> {
+    let mut i = skip_ws(bytes, 0);
+    if bytes.get(i) != Some(&b'{') {
+        return None;
+    }
+    i = skip_ws(bytes, i + 1);
+
+    let mut bunch_ids: Option<Vec<&str>> = None;
+    let mut signed_counts: Option<Vec<i64>> = None;
+    let mut deltas: Option<Vec<usize>> = None;
+    let mut values: Option<Vec<u64>> = None;
+
+    while i < bytes.len() && bytes[i] != b'}' {
+        let (key, next) = parse_plain_str(bytes, i)?;
+        i = skip_ws(bytes, next);
+        if bytes.get(i) != Some(&b':') {
+            return None;
+        }
+        i = skip_ws(bytes, i + 1);
+        match key {
+            "bunchIds" => {
+                let (v, next) = parse_str_array(bytes, i)?;
+                bunch_ids = Some(v);
+                i = next;
+            }
+            "signedCounts" => {
+                let (v, next) = parse_i64_array(bytes, i)?;
+                signed_counts = Some(v);
+                i = next;
+            }
+            "startCounterDeltas" => {
+                let (v, next) = parse_usize_array(bytes, i)?;
+                deltas = Some(v);
+                i = next;
+            }
+            "startCounterValues" => {
+                let (v, next) = parse_u64_array(bytes, i)?;
+                values = Some(v);
+                i = next;
+            }
+            _ => return None,
+        }
+        i = skip_ws(bytes, i);
+        if bytes.get(i) == Some(&b',') {
+            i = skip_ws(bytes, i + 1);
+        }
+    }
+    if bytes.get(i) != Some(&b'}') {
+        return None;
+    }
+
+    let bunch_ids = bunch_ids?;
+    let signed_counts = signed_counts?;
+    let deltas = deltas?;
+    let values = values?;
+    if bunch_ids.len() != signed_counts.len() {
+        return Some(Err(Error::Range(
+            "bunchIds and signedCounts length mismatch".into(),
+        )));
+    }
+
+    // Fast path for single-run IdLists (no HashMap allocation).
+    if bunch_ids.len() == 1 {
+        let signed = signed_counts[0];
+        let count = signed.unsigned_abs() as usize;
+        let is_deleted = signed < 0;
+        let start_counter = if deltas.first() == Some(&0) {
+            match values.first() {
+                Some(&sc) => sc,
+                None => return Some(Err(Error::Range("missing startCounterValue".into()))),
+            }
+        } else {
+            0
+        };
+        if count == 0 {
+            return Some(Ok(IdList {
+                runs: Vec::new(),
+                len: 0,
+            }));
+        }
+        let present = if is_deleted { 0 } else { count };
+        return Some(Ok(IdList {
+            runs: vec![Run {
+                bunch_id: bunch_ids[0].to_owned(),
+                start_counter,
+                count,
+                is_deleted,
+                present_end: present,
+            }],
+            len: present,
+        }));
+    }
+
+    let mut runs = Vec::with_capacity(bunch_ids.len());
+    let mut inferred: HashMap<&str, u64> = HashMap::with_capacity(bunch_ids.len().min(16));
+    let mut exc_i: usize = 0;
+    let mut next_exc: Option<usize> = deltas.first().copied();
+    let mut present_pos: usize = 0;
+
+    for idx in 0..bunch_ids.len() {
+        let bunch_id = bunch_ids[idx];
+        let signed = signed_counts[idx];
+        let count = signed.unsigned_abs() as usize;
+        let is_deleted = signed < 0;
+        let start_counter = if next_exc == Some(idx) {
+            let Some(&sc) = values.get(exc_i) else {
+                return Some(Err(Error::Range("missing startCounterValue".into())));
+            };
+            exc_i += 1;
+            next_exc = if exc_i == deltas.len() {
+                None
+            } else {
+                Some(idx + deltas[exc_i])
+            };
+            sc
+        } else {
+            *inferred.get(bunch_id).unwrap_or(&0)
+        };
+        inferred.insert(bunch_id, start_counter + count as u64);
+        if count > 0 {
+            if !is_deleted {
+                present_pos += count;
+            }
+            runs.push(Run {
+                bunch_id: bunch_id.to_owned(),
+                start_counter,
+                count,
+                is_deleted,
+                present_end: present_pos,
+            });
+        }
+    }
+
+    Some(Ok(IdList {
+        runs,
+        len: present_pos,
+    }))
+}
+
+#[inline]
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r') {
+        i += 1;
+    }
+    i
+}
+
+#[inline]
+fn parse_plain_str(bytes: &[u8], i: usize) -> Option<(&str, usize)> {
+    if bytes.get(i) != Some(&b'"') {
+        return None;
+    }
+    let start = i + 1;
+    let mut j = start;
+    while j < bytes.len() {
+        match bytes[j] {
+            b'"' => {
+                let s = std::str::from_utf8(&bytes[start..j]).ok()?;
+                return Some((s, j + 1));
+            }
+            b'\\' => return None,
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+fn parse_str_array(bytes: &[u8], i: usize) -> Option<(Vec<&str>, usize)> {
+    if bytes.get(i) != Some(&b'[') {
+        return None;
+    }
+    let mut j = skip_ws(bytes, i + 1);
+    let mut out = Vec::new();
+    while j < bytes.len() && bytes[j] != b']' {
+        let (s, next) = parse_plain_str(bytes, j)?;
+        out.push(s);
+        j = skip_ws(bytes, next);
+        if bytes.get(j) == Some(&b',') {
+            j = skip_ws(bytes, j + 1);
+        }
+    }
+    if bytes.get(j) != Some(&b']') {
+        return None;
+    }
+    Some((out, j + 1))
+}
+
+fn parse_i64_array(bytes: &[u8], i: usize) -> Option<(Vec<i64>, usize)> {
+    if bytes.get(i) != Some(&b'[') {
+        return None;
+    }
+    let mut j = skip_ws(bytes, i + 1);
+    let mut out = Vec::new();
+    while j < bytes.len() && bytes[j] != b']' {
+        let neg = if bytes[j] == b'-' {
+            j += 1;
+            true
+        } else {
+            false
+        };
+        let start = j;
+        let mut acc: i64 = 0;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            acc = acc.checked_mul(10)?.checked_add((bytes[j] - b'0') as i64)?;
+            j += 1;
+        }
+        if j == start {
+            return None;
+        }
+        out.push(if neg { -acc } else { acc });
+        j = skip_ws(bytes, j);
+        if bytes.get(j) == Some(&b',') {
+            j = skip_ws(bytes, j + 1);
+        }
+    }
+    if bytes.get(j) != Some(&b']') {
+        return None;
+    }
+    Some((out, j + 1))
+}
+
+fn parse_u64_array(bytes: &[u8], i: usize) -> Option<(Vec<u64>, usize)> {
+    if bytes.get(i) != Some(&b'[') {
+        return None;
+    }
+    let mut j = skip_ws(bytes, i + 1);
+    let mut out = Vec::new();
+    while j < bytes.len() && bytes[j] != b']' {
+        let start = j;
+        let mut acc: u64 = 0;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            acc = acc.checked_mul(10)?.checked_add((bytes[j] - b'0') as u64)?;
+            j += 1;
+        }
+        if j == start {
+            return None;
+        }
+        out.push(acc);
+        j = skip_ws(bytes, j);
+        if bytes.get(j) == Some(&b',') {
+            j = skip_ws(bytes, j + 1);
+        }
+    }
+    if bytes.get(j) != Some(&b']') {
+        return None;
+    }
+    Some((out, j + 1))
+}
+
+fn parse_usize_array(bytes: &[u8], i: usize) -> Option<(Vec<usize>, usize)> {
+    let (v, next) = parse_u64_array(bytes, i)?;
+    let out = v
+        .into_iter()
+        .map(|n| usize::try_from(n).ok())
+        .collect::<Option<Vec<_>>>()?;
+    Some((out, next))
 }
 
 #[cfg(test)]

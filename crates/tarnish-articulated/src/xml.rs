@@ -1,6 +1,6 @@
 //! Schema-agnostic XML serialization matching `articulated-ops/src/xml/write.ts`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use tarnish::{Error, Mark, MarkType, Node, NodeType, Result, Value, json};
@@ -10,7 +10,7 @@ use crate::id_list::IdList;
 /// Optional host-managed block attributes omitted from XML (per node type name).
 #[derive(Clone, Debug, Default)]
 pub struct XmlOptions {
-    pub managed_block_attrs: HashMap<String, HashSet<String>>,
+    pub managed_block_attrs: HashMap<String, Vec<String>>,
 }
 
 impl XmlOptions {
@@ -19,12 +19,12 @@ impl XmlOptions {
         if let Some(map) = val.and_then(Value::as_object) {
             for (node_name, list) in map {
                 if let Some(arr) = list.as_array() {
-                    let set: HashSet<String> = arr
+                    let attrs: Vec<String> = arr
                         .iter()
                         .filter_map(Value::as_str)
                         .map(str::to_owned)
                         .collect();
-                    managed_block_attrs.insert(node_name.to_string(), set);
+                    managed_block_attrs.insert(node_name.to_string(), attrs);
                 }
             }
         }
@@ -33,10 +33,16 @@ impl XmlOptions {
         }
     }
 
+    pub fn from_map(managed_block_attrs: HashMap<String, Vec<String>>) -> Self {
+        XmlOptions {
+            managed_block_attrs,
+        }
+    }
+
     fn is_managed(&self, node_name: &str, attr_name: &str) -> bool {
         self.managed_block_attrs
             .get(node_name)
-            .is_some_and(|set| set.contains(attr_name))
+            .is_some_and(|list| list.iter().any(|s| s == attr_name))
     }
 }
 

@@ -430,16 +430,15 @@ fn articulated_to_xml<'a>(
     schema: ResourceArc<SchemaResource>,
     doc_term: Term<'a>,
     state: &str,
-    managed_attrs: Term<'a>,
+    managed_attrs: HashMap<String, Vec<String>>,
 ) -> NifResult<Term<'a>> {
     if state.len() > NORMAL_READ {
         return Ok(crate::dirty(env));
     }
     crate::light(env, || {
         let doc_res = read_light!(env, read_doc(&schema.0, doc_term, NORMAL_READ));
-        let mut reader = Reader::new(NORMAL_READ);
-        let opts_val = read_light!(env, reader.read(managed_attrs));
-        Ok(finish_to_xml(env, doc_res, state, &opts_val))
+        let opts = XmlOptions::from_map(managed_attrs);
+        Ok(finish_to_xml(env, doc_res, state, &opts))
     })
 }
 
@@ -449,16 +448,13 @@ fn articulated_to_xml_dirty<'a>(
     schema: ResourceArc<SchemaResource>,
     doc_term: Term<'a>,
     state: &str,
-    managed_attrs: Term<'a>,
+    managed_attrs: HashMap<String, Vec<String>>,
 ) -> NifResult<Term<'a>> {
     let Ok(doc_res) = read_doc(&schema.0, doc_term, usize::MAX) else {
         return Err(rustler::Error::BadArg);
     };
-    let mut reader = Reader::new(usize::MAX);
-    let Ok(opts_val) = reader.read(managed_attrs) else {
-        return Err(rustler::Error::BadArg);
-    };
-    Ok(finish_to_xml(env, doc_res, state, &opts_val))
+    let opts = XmlOptions::from_map(managed_attrs);
+    Ok(finish_to_xml(env, doc_res, state, &opts))
 }
 
 #[rustler::nif(schedule = "DirtyCpu")]
@@ -466,13 +462,9 @@ fn articulated_to_xml_batch<'a>(
     env: Env<'a>,
     schema: ResourceArc<SchemaResource>,
     items: Vec<(Term<'a>, String)>,
-    managed_attrs: Term<'a>,
+    managed_attrs: HashMap<String, Vec<String>>,
 ) -> NifResult<Term<'a>> {
-    let mut reader = Reader::new(usize::MAX);
-    let Ok(opts_val) = reader.read(managed_attrs) else {
-        return Err(rustler::Error::BadArg);
-    };
-    let opts = XmlOptions::from_json(Some(&opts_val));
+    let opts = XmlOptions::from_map(managed_attrs);
 
     let s = &schema.0;
     let mut decoded = Vec::with_capacity(items.len());
@@ -1028,12 +1020,11 @@ fn finish_to_xml<'a>(
     env: Env<'a>,
     doc_res: Result<Node<'static>, String>,
     state: &str,
-    opts_val: &Value,
+    opts: &XmlOptions,
 ) -> Term<'a> {
-    let opts = XmlOptions::from_json(Some(opts_val));
     let res = doc_res.and_then(|doc| {
         IdList::from_compact_json_str(state)
-            .and_then(|ids| to_xml(&doc, &ids, &opts))
+            .and_then(|ids| to_xml(&doc, &ids, opts))
             .map_err(|e| e.to_string())
     });
     match res {
